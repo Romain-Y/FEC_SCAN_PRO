@@ -14,7 +14,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from .audit_logic import REGLES
-from .models import Anomalie
+from .models import Anomalie, EcritureCorrection
 
 LIBELLES_STATUT = {
     "CONFORME": "Conforme",
@@ -157,6 +157,27 @@ def rapport_excel(audit):
                 wa.set_column(j, j, largeurs.get(col, 15), fmt)
             wa.freeze_panes(1, 0)
             wa.autofilter(0, 0, len(df), len(df.columns) - 1)
+
+        # Onglet Corrections : écritures proposées et leur statut
+        corrections = list(audit.corrections.all())
+        if corrections:
+            libelles = dict(EcritureCorrection.STATUT_CHOICES)
+            lignes = [
+                {
+                    "Correction": c.titre, "Statut": libelles.get(c.statut, c.statut), "Date": c.date_ecriture,
+                    "Compte": l["compte"], "Auxiliaire": l["aux_num"], "Libellé": l["libelle"],
+                    "Débit": l["debit"], "Crédit": l["credit"], "Commentaire": c.commentaire,
+                }
+                for c in corrections for l in c.lignes
+            ]
+            dc = pd.DataFrame(lignes)
+            dc.to_excel(writer, sheet_name="Corrections", index=False)
+            wc = writer.sheets["Corrections"]
+            for j, col in enumerate(dc.columns):
+                wc.write(0, j, col, entete)
+                fmt = euros if col in ("Débit", "Crédit") else date_fmt if col == "Date" else None
+                wc.set_column(j, j, {"Correction": 45, "Libellé": 45, "Commentaire": 40}.get(col, 13), fmt)
+            wc.freeze_panes(1, 0)
     return output.getvalue()
 
 

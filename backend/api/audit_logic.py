@@ -496,6 +496,14 @@ def regle_doublons(df, c, ctx):
     groupes = doublons.groupby(cols, dropna=False)["EcritureNum"].transform(lambda s: ", ".join(sorted(set(s))[:5]))
     c.lignes("DOUBLON", doublons, groupes.map(lambda n: f"Écritures concernées : {n}"))
 
+    # Groupes d'écritures en double (ordre du fichier), utilisés pour proposer les corrections.
+    if (doublons["EcritureNum"] != "").any():
+        avec_cle = doublons.assign(_ecr=_cle_ecriture(doublons))
+        ctx["doublons"] = sorted({
+            tuple(g.sort_values("_ligne")["_ecr"].drop_duplicates())
+            for _, g in avec_cle.groupby(cols, dropna=False)
+        })
+
 
 MOTS_RISQUE = re.compile(
     r"\b(AMENDES?|P[EÉ]NALIT[EÉ]S?|MAJORATIONS?|CONTRAVENTIONS?|PV|RADAR|INFRACTIONS?|ANTAI|FOURRI[EÈ]RE)\b"
@@ -659,6 +667,8 @@ def _statut(structure_valide, equilibre, compteurs):
 
 
 def executer_audit_complet(fichier, nom_fichier=None, date_debut=None, date_fin=None):
+    from .corrections import proposer_corrections  # import local : corrections dépend de ce module
+
     nom_fichier = nom_fichier or getattr(fichier, "name", None)
     try:
         df, infos = charger_fec(fichier)
@@ -716,4 +726,5 @@ def executer_audit_complet(fichier, nom_fichier=None, date_debut=None, date_fin=
             "par_regle": dict(sorted(collecteur.compteurs.items(), key=lambda kv: (ORDRE_GRAVITE[REGLES[kv[0]]["gravite"]], -kv[1]))),
         },
         "anomalies": collecteur.anomalies,
+        "corrections": proposer_corrections(df, ctx),
     }

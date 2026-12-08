@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Anomalie, AuditFEC, DossierClient
+from .models import Anomalie, AuditFEC, DossierClient, EcritureCorrection
 
 
 @admin.register(DossierClient)
@@ -22,3 +22,9 @@ class AnomalieAdmin(admin.ModelAdmin):
     list_display = ("audit", "gravite", "type_anomalie", "compte", "debit", "credit")
     list_filter = ("gravite",)
     search_fields = ("compte", "libelle_ecriture", "type_anomalie")
+
+
+@admin.register(EcritureCorrection)
+class EcritureCorrectionAdmin(admin.ModelAdmin):
+    list_display = ("audit", "regle", "titre", "statut", "date_ecriture")
+    list_filter = ("statut", "regle")

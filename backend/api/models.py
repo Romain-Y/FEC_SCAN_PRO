@@ -131,3 +131,35 @@ class Anomalie(models.Model):
 
     def __str__(self):
         return f"{self.gravite} - {self.type_anomalie} (Compte {self.compte})"
+
+class EcritureCorrection(models.Model):
+    """Écriture proposée pour corriger une anomalie, à valider puis importer dans le logiciel comptable."""
+
+    STATUT_CHOICES = [
+        ('A_COMPLETER', 'À compléter'),
+        ('PROPOSEE', 'Proposée'),
+        ('VALIDEE', 'Validée'),
+        ('REJETEE', 'Rejetée'),
+    ]
+
+    audit = models.ForeignKey(AuditFEC, on_delete=models.CASCADE, related_name='corrections')
+    regle = models.CharField(max_length=40, db_index=True)
+    titre = models.CharField(max_length=255)
+    explication = models.TextField(blank=True, default="")
+    source = models.CharField(max_length=255, blank=True, default="")
+    date_ecriture = models.DateField()
+    libelle = models.CharField(max_length=255)
+    # [{compte, compte_lib, aux_num, aux_lib, libelle, debit, credit}]
+    lignes = models.JSONField(default=list)
+    statut = models.CharField(max_length=20, choices=STATUT_CHOICES, default='PROPOSEE', db_index=True)
+    commentaire = models.TextField(blank=True, default="")
+    date_validation = models.DateTimeField(null=True, blank=True)
+    valide_par = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+
+    class Meta:
+        verbose_name = "Écriture de correction"
+        verbose_name_plural = "Écritures de correction"
+        ordering = ['id']
+
+    def __str__(self):
+        return f"{self.titre} ({self.get_statut_display()})"

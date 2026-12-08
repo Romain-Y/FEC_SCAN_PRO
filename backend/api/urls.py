@@ -23,4 +23,8 @@ urlpatterns = [
     path('audits/<int:audit_id>/revue/', views.revue_groupee, name='revue_groupee'),
     path('audits/<int:audit_id>/export/<str:format_export>/', views.export_audit, name='export_audit'),
     path('anomalies/<int:anomalie_id>/', views.anomalie_revue, name='anomalie_revue'),
+
+    # Écritures de correction
+    path('audits/<int:audit_id>/corrections/export/<str:format_export>/', views.export_corrections, name='export_corrections'),
+    path('corrections/<int:correction_id>/', views.correction_detail, name='correction_detail'),
 ]

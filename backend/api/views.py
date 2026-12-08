@@ -20,7 +20,8 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 
 from .audit_logic import REGLES, catalogue_regles, executer_audit_complet, infos_nom_fichier
 from .exports import nom_rapport, rapport_excel, rapport_pdf
-from .models import Anomalie, AuditFEC, DossierClient
+from .corrections import JOURNAL_VALIDE, erreur_validation, fichier_csv, fichier_fec, normaliser_lignes
+from .models import Anomalie, AuditFEC, DossierClient, EcritureCorrection
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,22 @@ def _anomalie_json(a):
     }
 
 
+def _correction_json(c):
+    return {
+        "id": c.id,
+        "regle": c.regle,
+        "titre": c.titre,
+        "explication": c.explication,
+        "source": c.source,
+        "date": c.date_ecriture.isoformat(),
+        "libelle": c.libelle,
+        "lignes": c.lignes,
+        "statut": c.statut,
+        "commentaire": c.commentaire,
+        "date_validation": c.date_validation.isoformat() if c.date_validation else None,
+    }
+
+
 def _resume_audit(audit, a_revoir=None):
     return {
         "id": audit.id,
@@ -128,6 +145,7 @@ def _detail_audit(audit):
         "metadonnees": audit.metadonnees,
         "stats": {**audit.stats, "revue": revue},
         "anomalies": [_anomalie_json(a) for a in anomalies],
+        "corrections": [_correction_json(c) for c in audit.corrections.all()],
     }
 
 
@@ -295,6 +313,20 @@ def upload_fec(request):
             ],
             batch_size=2000,
         )
+        EcritureCorrection.objects.bulk_create([
+            EcritureCorrection(
+                audit=audit,
+                regle=c["regle"],
+                titre=c["titre"][:255],
+                explication=c["explication"],
+                source=c["source"][:255],
+                date_ecriture=_date_iso(c["date"]),
+                libelle=c["libelle"][:255],
+                lignes=c["lignes"],
+                statut=c["statut"],
+            )
+            for c in resultat.get("corrections", [])
+        ])
 
     logger.info("Audit %s : %s anomalies (%s)", audit.id, audit.total_anomalies, audit.statut)
     return Response(_detail_audit(audit), status=201)
@@ -413,4 +445,80 @@ def fec_demo(request):
 
     response = HttpResponse(generer_fec_demo(), content_type="text/plain; charset=utf-8")
     response["Content-Disposition"] = f'attachment; filename="{NOM_FICHIER_DEMO}"'
+    return response
+
+
+# --- Écritures de correction --------------------------------------------------
+
+STATUTS_CORRECTION = {code for code, _ in EcritureCorrection.STATUT_CHOICES}
+
+
+@api_view(["PATCH"])
+def correction_detail(request, correction_id):
+    """Modifie une écriture proposée (lignes, date, libellé, commentaire) ou change son statut."""
+    correction = get_object_or_404(EcritureCorrection, pk=correction_id, audit__utilisateur=request.user)
+    donnees = request.data
+    statut = donnees.get("statut", correction.statut)
+    if statut not in STATUTS_CORRECTION:
+        return erreur("Statut inconnu.")
+
+    modifie_contenu = any(k in donnees for k in ("lignes", "date", "libelle"))
+    if modifie_contenu and correction.statut == "VALIDEE" and statut == "VALIDEE":
+        return erreur("Cette écriture est validée : remettez-la en proposition avant de la modifier.")
+
+    if "lignes" in donnees:
+        lignes, message = normaliser_lignes(donnees["lignes"])
+        if message:
+            return erreur(message)
+        correction.lignes = lignes
+    if "date" in donnees:
+        try:
+            correction.date_ecriture = date.fromisoformat(str(donnees["date"]))
+        except ValueError:
+            return erreur("Date invalide (format attendu : AAAA-MM-JJ).")
+    if "libelle" in donnees:
+        libelle = str(donnees["libelle"]).strip()[:255]
+        if not libelle:
+            return erreur("Le libellé de l'écriture est obligatoire.")
+        correction.libelle = libelle
+    if "commentaire" in donnees:
+        correction.commentaire = str(donnees["commentaire"])[:2000]
+
+    if statut == "VALIDEE":
+        message = erreur_validation(correction.lignes)
+        if message:
+            return erreur(message)
+        if correction.statut != "VALIDEE":
+            correction.date_validation = timezone.now()
+            correction.valide_par = request.user
+    elif statut in ("PROPOSEE", "A_COMPLETER"):
+        # Une écriture incomplète redevient « à compléter », une écriture complète « proposée ».
+        statut = "A_COMPLETER" if erreur_validation(correction.lignes) else "PROPOSEE"
+        correction.date_validation = None
+        correction.valide_par = None
+    correction.statut = statut
+    correction.save()
+    return Response(_correction_json(correction))
+
+
+@api_view(["GET"])
+def export_corrections(request, audit_id, format_export):
+    """Fichier des écritures validées, à importer dans le logiciel comptable."""
+    if format_export not in ("fec", "csv"):
+        return erreur("Format inconnu (fec ou csv).", status=404)
+    audit = _audit_de(request, audit_id)
+    journal = str(request.query_params.get("journal", "OD")).strip().upper()
+    if not JOURNAL_VALIDE.match(journal):
+        return erreur("Code journal invalide (1 à 8 lettres ou chiffres).")
+    validees = list(audit.corrections.filter(statut="VALIDEE").order_by("id"))
+    if not validees:
+        return erreur("Aucune écriture validée à exporter.")
+
+    base = nom_rapport(audit, "x").rsplit(".", 1)[0].replace("Audit_FEC_", "Corrections_")
+    if format_export == "fec":
+        contenu, mime, nom = fichier_fec(validees, journal, audit.id), "text/plain; charset=utf-8", f"{base}.txt"
+    else:
+        contenu, mime, nom = fichier_csv(validees, journal, audit.id), "text/csv; charset=utf-8", f"{base}.csv"
+    response = HttpResponse(contenu, content_type=mime)
+    response["Content-Disposition"] = f'attachment; filename="{nom}"'
     return response
