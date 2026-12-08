@@ -1,10 +1,22 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import './App.css'
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from 'recharts'
 import Login from './Login'
+import { apiFetch, clearTokens, errorMessage as readError, isLoggedIn, setSessionExpiredHandler } from './api'
+
+function downloadBlob(blob, filename) {
+  const url = window.URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.URL.revokeObjectURL(url)
+}
 
 function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(!!localStorage.getItem('accessToken'))
+  const [isAuthenticated, setIsAuthenticated] = useState(isLoggedIn)
 
   const [file, setFile] = useState(null)
   const [nomClient, setNomClient] = useState('')
@@ -15,18 +27,27 @@ function App() {
 
   const [activeTab, setActiveTab] = useState('upload')
   const [historyList, setHistoryList] = useState([])
+  const [historyError, setHistoryError] = useState('')
 
   const [filter, setFilter] = useState('ALL')
   const [currentPage, setCurrentPage] = useState(1)
   const rowsPerPage = 50
 
   const handleLogout = () => {
-    localStorage.removeItem('accessToken')
-    localStorage.removeItem('refreshToken')
+    clearTokens()
     setIsAuthenticated(false)
     setResults(null)        // Remet à zéro l'analyse courante
     setHistoryList([])
   }
+
+  // Si le jeton ne peut plus être renouvelé, retour à l'écran de connexion.
+  useEffect(() => {
+    setSessionExpiredHandler(() => {
+      setIsAuthenticated(false)
+      setResults(null)
+      setHistoryList([])
+    })
+  }, [])
 
   if (!isAuthenticated) {
     return <Login onLoginSuccess={() => setIsAuthenticated(true)} />
@@ -46,24 +67,22 @@ function App() {
       setErrorMessage("Veuillez sélectionner un fichier FEC à analyser.")
       return
     }
+    const siren = sirenClient.replace(/\s/g, '')
+    if (siren && !/^\d{9}$/.test(siren)) {
+      setStatus('error')
+      setErrorMessage("Le SIREN doit comporter exactement 9 chiffres (ou rester vide).")
+      return
+    }
 
     setStatus('loading')
     const formData = new FormData()
     formData.append('fichier_fec', file)
-    formData.append('nom_client', nomClient || "Client par défaut")
-    formData.append('siren', sirenClient || "000000000")
+    formData.append('nom_client', nomClient.trim())
+    formData.append('siren', siren)
 
-    const token = localStorage.getItem('accessToken')
-
-    fetch('http://127.0.0.1:8000/api/upload/', {
-      method: 'POST',
-      headers: {
-        'Authorization': token ? `Bearer ${token}` : ''
-      },
-      body: formData,
-    })
-      .then(response => {
-        if (!response.ok) throw new Error(`Erreur serveur (${response.status})`)
+    apiFetch('/upload/', { method: 'POST', body: formData })
+      .then(async response => {
+        if (!response.ok) throw new Error(await readError(response, `Erreur serveur (${response.status})`))
         return response.json()
       })
       .then(data => {
@@ -80,7 +99,7 @@ function App() {
       .catch((err) => {
         console.error(err)
         setStatus('error')
-        setErrorMessage(err.message)
+        setErrorMessage(err.message === 'Failed to fetch' ? 'Serveur injoignable. Réessayez plus tard.' : err.message)
       })
   }
 
@@ -94,13 +113,14 @@ function App() {
   }
 
   const fetchHistory = () => {
-    const token = localStorage.getItem('accessToken')
-    fetch('http://127.0.0.1:8000/api/historique/', {
-      headers: { 'Authorization': token ? `Bearer ${token}` : '' }
-    })
-      .then(res => res.json())
-      .then(data => setHistoryList(data))
-      .catch(err => console.error("Erreur historique", err))
+    setHistoryError('')
+    apiFetch('/historique/')
+      .then(async res => {
+        if (!res.ok) throw new Error(await readError(res, "Impossible de charger l'historique."))
+        return res.json()
+      })
+      .then(data => setHistoryList(Array.isArray(data) ? data : []))
+      .catch(err => setHistoryError(err.message))
   }
 
   const handleTabChange = (tab) => {
@@ -108,45 +128,28 @@ function App() {
     if (tab === 'history') fetchHistory()
   }
 
-  const handleExportExcel = () => {
-    fetch('http://127.0.0.1:8000/api/export/excel/', {
+  const exportReport = (path, filename) => {
+    apiFetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(results),
+      body: JSON.stringify({ stats: results.stats, anomalies: results.anomalies }),
     })
-    .then(res => res.blob())
-    .then(blob => {
-      const url = window.URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = 'Rapport_Audit_FEC.xlsx'
-      a.click()
-    })
-    .catch(err => alert(`Erreur export : ${err.message}`))
+      .then(async res => {
+        if (!res.ok) throw new Error(await readError(res, `Erreur serveur (${res.status})`))
+        return res.blob()
+      })
+      .then(blob => downloadBlob(blob, filename))
+      .catch(err => alert(`Erreur export : ${err.message}`))
   }
 
-  const handleExportPdf = () => {
-    fetch('http://127.0.0.1:8000/api/export/pdf/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(results),
-    })
-    .then(res => res.blob())
-    .then(blob => {
-      const url = window.URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = 'Rapport_Audit_FEC.pdf'
-      a.click()
-    })
-    .catch(err => alert(`Erreur export PDF : ${err.message}`))
-  }
+  const handleExportExcel = () => exportReport('/export/excel/', 'Rapport_Audit_FEC.xlsx')
+  const handleExportPdf = () => exportReport('/export/pdf/', 'Rapport_Audit_FEC.pdf')
 
   const getChartData = () => {
     if (!results || !results.anomalies) return []
     let critiques = 0, hautes = 0, moyens = 0
     results.anomalies.forEach(ano => {
-      const gravite = ano.Gravité?.toUpperCase() || ''
+      const gravite = ano.Gravite?.toUpperCase() || ''
       if (gravite.includes('CRITIQUE')) critiques++
       else if (gravite.includes('HAUTE') || gravite.includes('ÉLEVÉ') || gravite.includes('ELEVE')) hautes++
       else if (gravite.includes('MOYEN')) moyens++
@@ -160,7 +163,7 @@ function App() {
 
   const filteredAnomalies = results?.anomalies.filter(ano => {
     if (filter === 'ALL') return true
-    const gravite = ano.Gravité?.toUpperCase() || ''
+    const gravite = ano.Gravite?.toUpperCase() || ''
     if (filter === 'CRITIQUE') return gravite.includes('CRITIQUE')
     if (filter === 'ELEVE') return gravite.includes('HAUTE') || gravite.includes('ÉLEVÉ') || gravite.includes('ELEVE')
     if (filter === 'MOYEN') return gravite.includes('MOYEN')
@@ -295,6 +298,12 @@ function App() {
         {activeTab === 'history' && (
           <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '24px' }}>
             <h3 style={{ fontSize: '16px', fontWeight: '600', marginBottom: '16px' }}>Historique des audits enregistrés</h3>
+            {historyError && (
+              <p style={{ color: '#dc2626', fontSize: '13px', marginBottom: '12px' }}>{historyError}</p>
+            )}
+            {!historyError && historyList.length === 0 && (
+              <p style={{ color: '#64748b', fontSize: '13px', marginBottom: '12px' }}>Aucun audit enregistré pour le moment.</p>
+            )}
             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
@@ -390,7 +399,7 @@ function App() {
                 <tbody>
                   {currentAnomalies.map((ano, index) => (
                     <tr key={index} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                      <td style={{ padding: '10px', fontWeight: '600', color: ano.Gravité?.includes('CRITIQUE') ? '#dc2626' : ano.Gravité?.includes('MOYEN') ? '#d97706' : '#ea580c' }}>{ano.Gravité}</td>
+                      <td style={{ padding: '10px', fontWeight: '600', color: ano.Gravite?.includes('CRITIQUE') ? '#dc2626' : ano.Gravite?.includes('MOYEN') ? '#d97706' : '#ea580c' }}>{ano.Gravite}</td>
                       <td style={{ padding: '10px', color: '#475569' }}>{ano.Type_Anomalie}</td>
                       <td style={{ padding: '10px', color: '#64748b' }}>{ano.Date ? ano.Date.substring(0, 10) : '-'}</td>
                       <td style={{ padding: '10px' }}>{ano.Journal}</td>

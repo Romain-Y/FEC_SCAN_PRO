@@ -2,17 +2,31 @@ from django.db import models
 from django.contrib.auth.models import User
 
 class DossierClient(models.Model):
+    proprietaire = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        null=True,
+        related_name='dossiers',
+        verbose_name="Comptable propriétaire",
+    )
     nom = models.CharField(max_length=255, verbose_name="Nom du client")
-    siren = models.CharField(max_length=9, db_index=True, verbose_name="Numéro SIREN")
+    siren = models.CharField(max_length=9, blank=True, default="", db_index=True, verbose_name="Numéro SIREN")
     date_creation = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         verbose_name = "Dossier Client"
         verbose_name_plural = "Dossiers Clients"
         ordering = ['nom']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['proprietaire', 'siren'],
+                condition=~models.Q(siren=''),
+                name='unique_siren_par_proprietaire',
+            ),
+        ]
 
     def __str__(self):
-        return f"{self.nom} ({self.siren})"
+        return f"{self.nom} ({self.siren or 'sans SIREN'})"
 
 
 class AuditFEC(models.Model):

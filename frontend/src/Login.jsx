@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { publicPost, saveTokens, errorMessage } from './api'
 
 function Login({ onLoginSuccess }) {
   const [isRegistering, setIsRegistering] = useState(false)
@@ -16,21 +17,17 @@ function Login({ onLoginSuccess }) {
     setError('')
     setSuccessMsg('')
 
-    fetch('http://127.0.0.1:8000/api/token/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-    })
+    publicPost('/token/', { username, password })
       .then((res) => {
+        if (res.status === 429) throw new Error('Trop de tentatives. Réessayez dans une minute.')
         if (!res.ok) throw new Error('Identifiants ou mot de passe invalides.')
         return res.json()
       })
       .then((data) => {
-        localStorage.setItem('accessToken', data.access)
-        localStorage.setItem('refreshToken', data.refresh)
+        saveTokens(data)
         onLoginSuccess()
       })
-      .catch((err) => setError(err.message))
+      .catch((err) => setError(err.message === 'Failed to fetch' ? 'Serveur injoignable. Réessayez plus tard.' : err.message))
       .finally(() => setIsLoading(false))
   }
 
@@ -52,15 +49,10 @@ function Login({ onLoginSuccess }) {
       return
     }
 
-    fetch('http://127.0.0.1:8000/api/register/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, email, password }),
-    })
+    publicPost('/register/', { username, email, password })
       .then(async (res) => {
-        const data = await res.json()
-        if (!res.ok) throw new Error(data.error || 'Erreur lors de la création du compte.')
-        return data
+        if (!res.ok) throw new Error(await errorMessage(res, 'Erreur lors de la création du compte.'))
+        return res.json()
       })
       .then(() => {
         setSuccessMsg('Compte créé avec succès ! Vous pouvez maintenant vous connecter.')
