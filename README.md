@@ -1,6 +1,6 @@
 # FEC SCAN PRO — Audit automatisé des Fichiers des Écritures Comptables
 
-Application web (Django REST + React) qui analyse un Fichier des Écritures Comptables (FEC, format DGFiP) et détecte les anomalies comptables et fiscales.
+Application web destinée aux cabinets d'expertise comptable : elle analyse le Fichier des Écritures Comptables (FEC, format DGFiP) d'un client, détecte les anomalies comptables et fiscales, et organise leur revue jusqu'au rapport final.
 
 Projet annuel de certification Bachelor 3 Intelligence Artificielle & Data.
 
@@ -9,54 +9,83 @@ Projet annuel de certification Bachelor 3 Intelligence Artificielle & Data.
 
 ---
 
-## 1. Architecture
+## 1. Fonctionnalités
+
+### Analyse du FEC
+- Lecture automatique de l'encodage (UTF-8, Windows-1252) et du séparateur (tabulation, `|`, `;`, `,`).
+- Montants au format français ou anglais, variante officielle `Montant` / `Sens`.
+- Contrôle des **18 colonnes** obligatoires, de l'**équilibre débit / crédit** et de la lisibilité des dates et montants.
+- **Exercice** : dates saisies, sinon date de clôture lue dans le nom officiel du fichier (`SIRENFECAAAAMMJJ.txt`), sinon déduite des écritures (exercices décalés compris).
+- Environ 6 secondes pour un FEC de 300 000 lignes.
+
+### 15 contrôles, chacun avec son explication et une recommandation
+
+| Gravité | Contrôle |
+|---|---|
+| Critique | Écriture déséquilibrée · Compte d'attente (471-475) non soldé · Caisse négative |
+| Haute | Date absente ou illisible · Écriture hors exercice · Doublon suspect · Charge à risque fiscal (amende, pénalité…) |
+| Moyenne | Achat sans TVA déductible · Numérotation discontinue · Pièce postérieure à l'écriture · Opération un dimanche ou un jour férié · Montant rond · Libellé vague · Fournisseur débiteur · Client créditeur |
+
+Conclusion de l'audit : **Conforme**, **Anomalies à examiner** ou **Non conforme** (structure invalide, déséquilibre ou anomalie critique).
+
+### Revue par l'expert-comptable
+- Statut par anomalie : à revoir, justifiée, à corriger, corrigée, avec commentaire.
+- Revue groupée par contrôle (« tout marquer justifié »), avancement de la revue.
+- Filtres par gravité, contrôle et statut, recherche, tri.
+- Rapports **PDF** et **Excel** incluant la revue et les commentaires.
+- Historique des audits par client, suppression d'un audit.
+- FEC fictif de démonstration téléchargeable depuis l'application.
+
+---
+
+## 2. Architecture
 
 | Couche | Technologies |
 |---|---|
-| Frontend | React 19, Vite, Tailwind CSS, Recharts |
+| Frontend | React 19, Vite, Tailwind CSS 4, Recharts |
 | API | Python 3.12+, Django 6, Django REST Framework, JWT (SimpleJWT) |
 | Moteur d'audit | Pandas |
-| Base de données | PostgreSQL 14+ (SQLite possible en développement) |
-| Rapports | Excel (XlsxWriter), PDF (ReportLab) |
+| Base de données | PostgreSQL 16 (SQLite possible en développement) |
+| Rapports | XlsxWriter, ReportLab |
+| Production | Docker Compose, gunicorn, nginx |
 
 ```
 backend/
-  core/          configuration Django (settings lus depuis les variables d'environnement)
-  api/
-    audit_logic.py   moteur d'audit (chargement du FEC + règles)
-    views.py         routes de l'API
-    models.py        DossierClient, AuditFEC, Anomalie
-    tests/           tests automatisés
-frontend/
-  src/api.js     client HTTP (URL de l'API, jetons, renouvellement de session)
-  src/App.jsx    application
-  src/Login.jsx  connexion / inscription
+  core/settings.py       configuration (lue depuis les variables d'environnement)
+  api/audit_logic.py     moteur d'audit : lecture du FEC, exercice, 15 contrôles
+  api/demo.py            génération du FEC de démonstration
+  api/exports.py         rapports PDF et Excel
+  api/views.py           routes de l'API
+  api/models.py          DossierClient, AuditFEC, Anomalie
+  api/tests/             tests automatisés
+frontend/src/
+  api.js                 client HTTP (jetons, renouvellement de session, téléchargements)
+  pages/                 Nouvel audit, Audit, Historique
+  components/ui.jsx      composants d'interface
+docker-compose.yml       PostgreSQL + backend + frontend
+DEPLOIEMENT.md           mise en production sur fecscan.fr
+docs/RGPD.md             données personnelles, modèles de mentions légales
 ```
 
 ---
 
-## 2. Prérequis
-
-- Python 3.12 ou supérieur
-- Node.js 20 ou supérieur
-- PostgreSQL 14 ou supérieur (facultatif en local : SQLite est utilisé si `POSTGRES_DB` n'est pas défini)
-
----
-
-## 3. Installation en local
+## 3. Démarrage rapide avec Docker
 
 ```bash
 git clone https://github.com/Romain-Y/FEC_SCAN_PRO.git
 cd FEC_SCAN_PRO
+cp .env.example .env    # renseigner DJANGO_SECRET_KEY et POSTGRES_PASSWORD
+                        # pour un essai local en HTTP : DJANGO_SECURE_SSL_REDIRECT=False
+docker compose up -d --build
 ```
 
-### Base de données (PostgreSQL)
+L'application est disponible sur http://localhost:8080. Pour la mise en ligne avec HTTPS, voir [DEPLOIEMENT.md](DEPLOIEMENT.md).
 
-```bash
-psql -U postgres -c "CREATE DATABASE fec_db;"
-```
+---
 
-Les tables sont créées par les migrations Django (étape suivante), aucun script SQL n'est nécessaire.
+## 4. Installation pour le développement
+
+Prérequis : Python 3.12+, Node.js 20+, PostgreSQL 14+ (facultatif : SQLite est utilisé si `POSTGRES_DB` n'est pas défini).
 
 ### Backend
 
@@ -64,23 +93,19 @@ Les tables sont créées par les migrations Django (étape suivante), aucun scri
 cd backend
 python -m venv venv
 # Windows : venv\Scripts\activate
-# Linux / macOS :
 source venv/bin/activate
-
 pip install -r requirements.txt
-cp .env.example .env          # puis renseigner DJANGO_SECRET_KEY et POSTGRES_PASSWORD
+cp .env.example .env          # DJANGO_DEBUG=True ; laisser POSTGRES_DB vide pour SQLite
 python manage.py migrate
 python manage.py createsuperuser   # facultatif : accès à /admin
 python manage.py runserver
 ```
 
-L'API est disponible sur http://127.0.0.1:8000/api/.
-
 ### Frontend (second terminal)
 
 ```bash
 cd frontend
-cp .env.example .env.local    # URL de l'API
+cp .env.example .env.local
 npm install
 npm run dev
 ```
@@ -90,80 +115,54 @@ L'application est disponible sur http://localhost:5173.
 ### Tests
 
 ```bash
-cd backend && python manage.py test api
+cd backend && python manage.py test api      # 52 tests : contrôles, formats de fichier, exercice, API
 cd frontend && npm run lint && npm run build
 ```
 
+Les mêmes vérifications tournent automatiquement sur GitHub à chaque push (`.github/workflows/ci.yml`), avec PostgreSQL.
+
 ---
 
-## 4. Variables d'environnement
-
-Toutes les valeurs sensibles sont lues dans `backend/.env` (jamais commité). Voir `backend/.env.example`.
+## 5. Variables d'environnement
 
 | Variable | Rôle |
 |---|---|
 | `DJANGO_DEBUG` | `True` en développement, `False` en production |
 | `DJANGO_SECRET_KEY` | clé secrète Django (obligatoire si `DJANGO_DEBUG=False`) |
-| `DJANGO_ALLOWED_HOSTS` | noms de domaine servis, ex. `fecscan.fr` |
+| `DJANGO_ALLOWED_HOSTS` | domaines servis, ex. `fecscan.fr` |
+| `CSRF_TRUSTED_ORIGINS`, `CORS_ALLOWED_ORIGINS` | origines autorisées (avec `https://`) |
+| `DJANGO_SECURE_SSL_REDIRECT` | redirection HTTPS en production (`True` par défaut) |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT` | connexion PostgreSQL |
-| `CORS_ALLOWED_ORIGINS` | URL du frontend autorisées à appeler l'API |
 | `FEC_MAX_UPLOAD_MB` | taille maximale d'un FEC (50 Mo par défaut) |
 | `JWT_ACCESS_MINUTES`, `JWT_REFRESH_DAYS` | durée de vie des jetons de connexion |
-
-Côté frontend : `VITE_API_URL` (voir `frontend/.env.example`).
-
----
-
-## 5. API
-
-| Méthode | Route | Accès | Rôle |
-|---|---|---|---|
-| GET | `/api/test/` | public | contrôle de santé |
-| POST | `/api/register/` | public, limité | création d'un compte comptable |
-| POST | `/api/token/` | public, limité | connexion (jetons JWT) |
-| POST | `/api/token/refresh/` | public | renouvellement du jeton |
-| POST | `/api/upload/` | connecté | analyse d'un FEC et enregistrement de l'audit |
-| GET | `/api/historique/` | connecté | audits du comptable connecté |
-| POST | `/api/export/excel/` | connecté | rapport Excel |
-| POST | `/api/export/pdf/` | connecté | rapport PDF |
+| `VITE_API_URL` (frontend) | URL de l'API (`/api` en production) |
 
 ---
 
-## 6. Fonctionnalités
+## 6. API
 
-### Contrôles d'intégrité
-- Lecture automatique du séparateur (tabulation, `;`, `|`, `,`) et de l'encodage.
-- Présence des colonnes principales du format DGFiP.
-- Équilibre global débit / crédit.
+| Méthode | Route | Rôle |
+|---|---|---|
+| GET | `/api/test/` | contrôle de santé (public) |
+| POST | `/api/register/` · `/api/token/` · `/api/token/refresh/` | inscription, connexion, renouvellement (publics, limités) |
+| GET | `/api/moi/` · `/api/regles/` | utilisateur connecté, catalogue des contrôles |
+| POST | `/api/upload/` | analyse d'un FEC (`fichier_fec`, `nom_client`, `siren`, `date_debut`, `date_fin`) |
+| GET | `/api/historique/` · `/api/dossiers/` | audits et dossiers clients du comptable |
+| GET, DELETE | `/api/audits/<id>/` | détail ou suppression d'un audit |
+| POST | `/api/audits/<id>/revue/` | revue groupée (`statut_revue` + `ids` ou `regle`) |
+| GET | `/api/audits/<id>/export/pdf/` · `/excel/` | rapports |
+| PATCH | `/api/anomalies/<id>/` | statut de revue et commentaire d'une anomalie |
+| GET | `/api/demo/fec/` | FEC fictif de démonstration |
 
-### Règles d'audit
-| Règle | Gravité |
-|---|---|
-| Compte d'attente 471 non soldé | Critique |
-| Solde de caisse (53) négatif | Critique |
-| Doublons suspects (même date, compte, montant, libellé) | Haute |
-| Libellés à risque fiscal (amende, pénalité, majoration…) | Haute |
-| Écritures hors de l'exercice | Haute |
-| Écritures de charges ou d'immobilisations passées un dimanche | Moyenne |
-| Montants ronds sur des charges ≥ 500 € | Moyenne |
-| Fournisseurs (401) au solde débiteur | Moyenne |
-| Clients (411) au solde créditeur | Moyenne |
-
-### Application
-- Comptes comptables avec connexion sécurisée (JWT, renouvellement automatique de la session).
-- Dossiers clients identifiés par SIREN (contrôle de validité) et propres à chaque comptable.
-- Tableau de bord : synthèse, graphique par gravité, filtres, pagination.
-- Historique des audits.
-- Exports Excel et PDF.
+Toutes les routes, sauf les routes publiques, exigent un jeton JWT. Chaque comptable n'accède qu'à ses propres dossiers.
 
 ---
 
-## 7. Sécurité
+## 7. Sécurité et données
 
 - Aucun secret dans le code : configuration par variables d'environnement.
-- Toutes les routes exigent une connexion, sauf santé, inscription et connexion.
 - Limitation des tentatives de connexion / inscription et du nombre d'analyses.
-- Chaque comptable ne voit que ses propres dossiers et audits.
-- Contrôle de l'extension et de la taille des fichiers envoyés.
-- En production (`DJANGO_DEBUG=False`) : HTTPS forcé, HSTS, cookies sécurisés.
-- Les fichiers FEC ne sont pas conservés : seules les anomalies détectées sont enregistrées.
+- Contrôle de l'extension, de la taille et du SIREN (clé de Luhn).
+- En production : HTTPS forcé, HSTS, cookies sécurisés, en-têtes de sécurité nginx.
+- **Les fichiers FEC ne sont pas conservés** : seules les anomalies détectées sont enregistrées.
+- Points RGPD à compléter avant une ouverture au public : voir [docs/RGPD.md](docs/RGPD.md).

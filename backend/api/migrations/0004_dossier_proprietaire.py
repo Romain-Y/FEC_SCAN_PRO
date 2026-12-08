@@ -6,18 +6,32 @@ from django.db import migrations, models
 
 
 def rattacher_dossiers_existants(apps, schema_editor):
-    """Rattache chaque dossier existant au comptable de son premier audit
-    et remplace le SIREN factice 000000000 par une valeur vide."""
+    """Attribue chaque dossier existant à un comptable.
+
+    Avant cette migration, un dossier pouvait être partagé entre plusieurs
+    comptables (même SIREN). Il revient au comptable de son premier audit ;
+    chaque autre comptable reçoit sa propre copie du dossier, à laquelle ses
+    audits sont rattachés. Le SIREN factice 000000000 devient une valeur vide.
+    """
     DossierClient = apps.get_model("api", "DossierClient")
+    AuditFEC = apps.get_model("api", "AuditFEC")
     for dossier in DossierClient.objects.all():
-        premier_audit = (
-            dossier.audits.exclude(utilisateur=None).order_by("date_audit").first()
-        )
-        if premier_audit is not None:
-            dossier.proprietaire_id = premier_audit.utilisateur_id
         if dossier.siren == "000000000":
             dossier.siren = ""
+        utilisateurs = list(
+            dossier.audits.exclude(utilisateur=None)
+            .order_by("date_audit", "id")
+            .values_list("utilisateur_id", flat=True)
+        )
+        ordre = list(dict.fromkeys(utilisateurs))
+        if ordre:
+            dossier.proprietaire_id = ordre[0]
         dossier.save(update_fields=["proprietaire", "siren"])
+        for utilisateur_id in ordre[1:]:
+            copie = DossierClient.objects.create(
+                nom=dossier.nom, siren=dossier.siren, proprietaire_id=utilisateur_id
+            )
+            AuditFEC.objects.filter(dossier=dossier, utilisateur_id=utilisateur_id).update(dossier=copie)
 
 
 class Migration(migrations.Migration):
