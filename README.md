@@ -36,6 +36,23 @@ Conclusion de l'audit : **Conforme**, **Anomalies à examiner** ou **Non conform
 - Historique des audits par client, suppression d'un audit.
 - FEC fictif de démonstration téléchargeable depuis l'application.
 
+### Écritures de correction, à importer dans le logiciel comptable
+Le FEC n'est jamais modifié : une anomalie se corrige par une nouvelle écriture. L'application en propose pour les cas qui s'y prêtent :
+
+| Anomalie | Écriture proposée |
+|---|---|
+| Doublon (écriture strictement identique) | Contrepassation de la copie |
+| Compte d'attente non soldé | Reclassement du solde ; compte définitif à compléter par le comptable |
+| Fournisseur débiteur / client créditeur | Reclassement en 409 (acompte versé) / 419 (acompte reçu) |
+| Achat sans TVA déductible | Récupération de la TVA (hypothèse TTC à 20 %, à ajuster) |
+
+Les comptes sont repris du plan du client lorsqu'ils y existent. Le comptable modifie librement chaque écriture (comptes, auxiliaires, libellés, montants, date), puis la **valide** ou la **rejette** ; une écriture n'est validable que si elle est complète et équilibrée.
+Les écritures validées s'exportent dans le journal choisi (`OD` par défaut) :
+- **FEC** (`.txt`, 18 colonnes, tabulation) : importable dans la plupart des logiciels (Sage, Cegid, ACD, EBP, Quadra, Pennylane, MyUnisoft…) ;
+- **CSV** (`;`, compatible Excel) : pour les imports paramétrables.
+
+Après import, un nouvel export du FEC depuis le logiciel permet de relancer l'audit pour vérifier les corrections.
+
 ---
 
 ## 2. Architecture
@@ -53,10 +70,11 @@ Conclusion de l'audit : **Conforme**, **Anomalies à examiner** ou **Non conform
 backend/
   core/settings.py       configuration (lue depuis les variables d'environnement)
   api/audit_logic.py     moteur d'audit : lecture du FEC, exercice, 15 contrôles
+  api/corrections.py     propositions d'écritures de correction, fichiers d'import FEC / CSV
   api/demo.py            génération du FEC de démonstration
   api/exports.py         rapports PDF et Excel
   api/views.py           routes de l'API
-  api/models.py          DossierClient, AuditFEC, Anomalie
+  api/models.py          DossierClient, AuditFEC, Anomalie, EcritureCorrection
   api/tests/             tests automatisés
 frontend/src/
   api.js                 client HTTP (jetons, renouvellement de session, téléchargements)
@@ -115,7 +133,7 @@ L'application est disponible sur http://localhost:5173.
 ### Tests
 
 ```bash
-cd backend && python manage.py test api      # 52 tests : contrôles, formats de fichier, exercice, API
+cd backend && python manage.py test api      # 72 tests : contrôles, formats, exercice, corrections, API
 cd frontend && npm run lint && npm run build
 ```
 
@@ -148,10 +166,12 @@ Les mêmes vérifications tournent automatiquement sur GitHub à chaque push (`.
 | GET | `/api/moi/` · `/api/regles/` | utilisateur connecté, catalogue des contrôles |
 | POST | `/api/upload/` | analyse d'un FEC (`fichier_fec`, `nom_client`, `siren`, `date_debut`, `date_fin`) |
 | GET | `/api/historique/` · `/api/dossiers/` | audits et dossiers clients du comptable |
-| GET, DELETE | `/api/audits/<id>/` | détail ou suppression d'un audit |
+| GET, DELETE | `/api/audits/<id>/` | détail (anomalies et corrections proposées) ou suppression d'un audit |
 | POST | `/api/audits/<id>/revue/` | revue groupée (`statut_revue` + `ids` ou `regle`) |
 | GET | `/api/audits/<id>/export/pdf/` · `/excel/` | rapports |
 | PATCH | `/api/anomalies/<id>/` | statut de revue et commentaire d'une anomalie |
+| PATCH | `/api/corrections/<id>/` | modifier, valider (`statut: VALIDEE`), rejeter ou rouvrir une écriture de correction |
+| GET | `/api/audits/<id>/corrections/export/fec/` · `/csv/` | écritures validées à importer (`?journal=OD`) |
 | GET | `/api/demo/fec/` | FEC fictif de démonstration |
 
 Toutes les routes, sauf les routes publiques, exigent un jeton JWT. Chaque comptable n'accède qu'à ses propres dossiers.

@@ -49,3 +49,10 @@ export function infosNomFichier(nom) {
   const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
   return { siren: m[1], fin, debut: iso(debut) }
 }
+
+export const STATUTS_CORRECTION = {
+  A_COMPLETER: { label: 'À compléter', badge: 'bg-amber-50 text-amber-800 ring-amber-600/20' },
+  PROPOSEE: { label: 'Proposée', badge: 'bg-sky-50 text-sky-800 ring-sky-600/20' },
+  VALIDEE: { label: 'Validée', badge: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20' },
+  REJETEE: { label: 'Rejetée', badge: 'bg-slate-100 text-slate-600 ring-slate-500/20' },
+}

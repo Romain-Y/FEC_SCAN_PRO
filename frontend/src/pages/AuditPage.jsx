@@ -3,6 +3,7 @@ import { Cell, Pie, PieChart, Tooltip } from 'recharts'
 import { deleteResource, downloadFile, getJSON, sendJSON } from '../api'
 import { GRAVITES, REVUES, STATUTS_AUDIT, dateFr, dateHeureFr, euros, nombre } from '../format'
 import { Alert, Badge, Button, Card, Check, Spinner, Stat, inputBase, inputClass } from '../components/ui'
+import Corrections from '../components/Corrections'
 
 const PAR_PAGE = 50
 
@@ -108,6 +109,11 @@ export default function AuditPage({ id, regles, onDeleted }) {
           <Button variant="secondary" onClick={() => exporter('excel')} disabled={Boolean(exporting)}>
             {exporting === 'excel' ? <Spinner /> : null} Export Excel
           </Button>
+          {data.corrections?.length > 0 && (
+            <Button variant="secondary" onClick={() => document.getElementById('ecritures-correction')?.scrollIntoView({ behavior: 'smooth' })}>
+              Corrections proposées ({data.corrections.filter((c) => c.statut === 'VALIDEE').length}/{data.corrections.length} validées)
+            </Button>
+          )}
           <Button variant="danger" onClick={supprimer}>Supprimer</Button>
         </div>
       </div>
@@ -164,6 +170,12 @@ export default function AuditPage({ id, regles, onDeleted }) {
       </div>
 
       <TableAnomalies anomalies={anomalies} reglesParCode={reglesParCode} onRevue={reviser} />
+
+      <Corrections
+        auditId={id}
+        corrections={data.corrections || []}
+        onChange={(maj) => setData((d) => ({ ...d, corrections: d.corrections.map((c) => (c.id === maj.id ? maj : c)) }))}
+      />
     </div>
   )
 }
