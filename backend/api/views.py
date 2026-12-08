@@ -1,33 +1,31 @@
-import json
 import logging
 import re
-from io import BytesIO
-from xml.sax.saxutils import escape
+from datetime import date
 
-import pandas as pd
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction
+from django.db.models import Count, Max, Q
 from django.http import HttpResponse
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4, landscape
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView
 
-from .audit_logic import executer_audit_complet
+from .audit_logic import REGLES, catalogue_regles, executer_audit_complet, infos_nom_fichier
+from .exports import nom_rapport, rapport_excel, rapport_pdf
 from .models import Anomalie, AuditFEC, DossierClient
 
 logger = logging.getLogger(__name__)
 
 EXTENSIONS_AUTORISEES = (".txt", ".csv")
+STATUTS_REVUE = {code for code, _ in Anomalie.REVUE_CHOICES}
 
 
 # --- Limitation du nombre de requêtes ---------------------------------------
@@ -66,6 +64,75 @@ def siren_valide(siren):
 
 def erreur(message, status=400):
     return Response({"success": False, "error": message}, status=status)
+
+
+def _date_iso(valeur):
+    valeur = str(valeur or "").strip()
+    if not valeur:
+        return None
+    return date.fromisoformat(valeur)
+
+
+def _anomalie_json(a):
+    return {
+        "id": a.id,
+        "regle": a.regle,
+        "gravite": a.gravite,
+        "titre": a.type_anomalie,
+        "detail": a.detail,
+        "date": a.date_ecriture.isoformat() if a.date_ecriture else "",
+        "journal": a.journal or "",
+        "ecriture_num": a.ecriture_num,
+        "piece": a.piece or "",
+        "compte": a.compte,
+        "compte_lib": a.compte_lib,
+        "libelle": a.libelle_ecriture or "",
+        "debit": float(a.debit),
+        "credit": float(a.credit),
+        "montant": float(a.montant),
+        "ligne": a.ligne_fichier,
+        "statut_revue": a.statut_revue,
+        "commentaire": a.commentaire,
+    }
+
+
+def _resume_audit(audit, a_revoir=None):
+    return {
+        "id": audit.id,
+        "dossier_id": audit.dossier_id,
+        "client": audit.dossier.nom,
+        "siren": audit.dossier.siren,
+        "fichier": audit.fichier_nom,
+        "date": audit.date_audit.isoformat(),
+        "exercice_annee": audit.exercice_annee,
+        "exercice_debut": audit.date_debut_exercice.isoformat() if audit.date_debut_exercice else None,
+        "exercice_fin": audit.date_fin_exercice.isoformat() if audit.date_fin_exercice else None,
+        "statut": audit.statut,
+        "total_anomalies": audit.total_anomalies,
+        "montant_risque": float(audit.montant_risque),
+        "equilibre_debit_credit": audit.equilibre_debit_credit,
+        "structure_18_colonnes_valide": audit.structure_18_colonnes_valide,
+        "anomalies_a_revoir": a_revoir,
+    }
+
+
+def _detail_audit(audit):
+    anomalies = list(audit.anomalies.all())
+    revue = {code: 0 for code in STATUTS_REVUE}
+    for a in anomalies:
+        revue[a.statut_revue] += 1
+    return {
+        "success": True,
+        "audit": _resume_audit(audit, revue["A_REVOIR"]),
+        "statut": audit.statut,
+        "metadonnees": audit.metadonnees,
+        "stats": {**audit.stats, "revue": revue},
+        "anomalies": [_anomalie_json(a) for a in anomalies],
+    }
+
+
+def _audit_de(request, audit_id):
+    return get_object_or_404(AuditFEC.objects.select_related("dossier", "utilisateur"), pk=audit_id, utilisateur=request.user)
 
 
 # --- Routes publiques ---------------------------------------------------------
@@ -110,31 +177,19 @@ def register_comptable(request):
     )
 
 
-# --- Routes authentifiées ------------------------------------------------------
+# --- Compte et référentiel ----------------------------------------------------
 
 @api_view(["GET"])
-def historique_audits(request):
-    audits = (
-        AuditFEC.objects.filter(utilisateur=request.user)
-        .select_related("dossier")
-        .order_by("-date_audit")
-    )
-    data = [
-        {
-            "id": audit.id,
-            "client": f"{audit.dossier.nom} ({audit.dossier.siren or 'N/A'})",
-            "fichier": audit.fichier_nom,
-            "date": audit.date_audit.strftime("%d/%m/%Y %H:%M"),
-            "exercice_annee": audit.exercice_annee,
-            "total_anomalies": audit.total_anomalies,
-            "montant_risque": float(audit.montant_risque),
-            "equilibre_debit_credit": audit.equilibre_debit_credit,
-            "structure_18_colonnes_valide": audit.structure_18_colonnes_valide,
-        }
-        for audit in audits
-    ]
-    return Response(data)
+def moi(request):
+    return Response({"username": request.user.get_username(), "email": request.user.email})
 
+
+@api_view(["GET"])
+def regles(request):
+    return Response(catalogue_regles())
+
+
+# --- Analyse d'un FEC ------------------------------------------------------------
 
 def _dossier_pour(utilisateur, nom_client, siren):
     """Retrouve ou crée le dossier du client, toujours limité au comptable connecté."""
@@ -142,7 +197,7 @@ def _dossier_pour(utilisateur, nom_client, siren):
         dossier, cree = DossierClient.objects.get_or_create(
             proprietaire=utilisateur, siren=siren, defaults={"nom": nom_client}
         )
-        if not cree and dossier.nom != nom_client:
+        if not cree and nom_client and dossier.nom != nom_client:
             dossier.nom = nom_client
             dossier.save(update_fields=["nom"])
         return dossier
@@ -166,175 +221,187 @@ def upload_fec(request):
     if fichier.size > taille_max:
         return erreur(f"Fichier trop volumineux (maximum {settings.FEC_MAX_UPLOAD_MB} Mo).", status=413)
 
-    nom_client = str(request.POST.get("nom_client", "")).strip()[:255] or "Client sans nom"
+    nom_client = str(request.POST.get("nom_client", "")).strip()[:255]
     siren = re.sub(r"\s", "", str(request.POST.get("siren", "")))
     if siren and not siren_valide(siren):
         return erreur("Numéro SIREN invalide (9 chiffres attendus, clé de contrôle incorrecte).")
+    try:
+        date_debut = _date_iso(request.POST.get("date_debut"))
+        date_fin = _date_iso(request.POST.get("date_fin"))
+    except ValueError:
+        return erreur("Dates d'exercice invalides (format attendu : AAAA-MM-JJ).")
 
-    resultat_audit = executer_audit_complet(fichier)
-    if not resultat_audit.get("success", False):
-        return Response(resultat_audit, status=400)
+    avertissements = []
+    siren_fichier, _ = infos_nom_fichier(fichier.name)
+    if siren_fichier and siren_valide(siren_fichier):
+        if not siren:
+            siren = siren_fichier
+        elif siren != siren_fichier:
+            avertissements.append(
+                f"Le SIREN saisi ({siren}) diffère de celui du nom du fichier ({siren_fichier})."
+            )
+    if not nom_client:
+        nom_client = f"Client {siren}" if siren else "Client sans nom"
 
-    stats = resultat_audit.get("stats", {})
-    metadonnees = resultat_audit.get("metadonnees", {})
+    resultat = executer_audit_complet(fichier, fichier.name, date_debut, date_fin)
+    if not resultat.get("success", False):
+        return Response(resultat, status=400)
+
+    stats = resultat["stats"]
+    meta = resultat["metadonnees"]
+    meta["avertissements"] = avertissements
 
     with transaction.atomic():
         dossier_client = _dossier_pour(request.user, nom_client, siren)
-        audit_enregistre = AuditFEC.objects.create(
+        audit = AuditFEC.objects.create(
             dossier=dossier_client,
             utilisateur=request.user,
             fichier_nom=fichier.name[:255],
-            exercice_annee=metadonnees.get("exercice_annee"),
-            nb_lignes_total=metadonnees.get("nb_lignes", 0),
-            equilibre_debit_credit=metadonnees.get("equilibre", True),
-            structure_18_colonnes_valide=metadonnees.get("structure_valide", True),
+            exercice_annee=meta.get("exercice_annee"),
+            date_debut_exercice=_date_iso(meta.get("exercice_debut")),
+            date_fin_exercice=_date_iso(meta.get("exercice_fin")),
+            nb_lignes_total=meta.get("nb_lignes", 0),
+            equilibre_debit_credit=meta.get("equilibre", True),
+            structure_18_colonnes_valide=meta.get("structure_valide", True),
+            total_debit=meta.get("total_debit", 0),
+            total_credit=meta.get("total_credit", 0),
+            statut=resultat["statut"],
             total_anomalies=stats.get("total_anomalies", 0),
             montant_risque=stats.get("montant_risque", 0.0),
+            metadonnees=meta,
+            stats={k: v for k, v in stats.items() if k != "revue"},
         )
         Anomalie.objects.bulk_create(
             [
                 Anomalie(
-                    audit=audit_enregistre,
-                    gravite=ano.get("Gravite", "MOYENNE"),
-                    type_anomalie=str(ano.get("Type_Anomalie", "Inconnu"))[:255],
-                    date_ecriture=ano.get("Date_str") or None,
-                    journal=str(ano.get("Journal", ""))[:50],
-                    piece=str(ano.get("Piece", ""))[:100],
-                    compte=str(ano.get("Compte", ""))[:50],
-                    libelle_ecriture=str(ano.get("Libelle", ""))[:255],
-                    debit=ano.get("Debit") or 0.0,
-                    credit=ano.get("Credit") or 0.0,
+                    audit=audit,
+                    regle=a["regle"],
+                    gravite=a["gravite"],
+                    type_anomalie=a["titre"][:255],
+                    detail=str(a["detail"])[:500],
+                    date_ecriture=_date_iso(a["date"]),
+                    journal=str(a["journal"])[:50],
+                    ecriture_num=str(a["ecriture_num"])[:50],
+                    piece=str(a["piece"])[:100],
+                    compte=str(a["compte"])[:50],
+                    compte_lib=str(a["compte_lib"])[:255],
+                    libelle_ecriture=str(a["libelle"])[:255],
+                    debit=round(a["debit"], 2),
+                    credit=round(a["credit"], 2),
+                    montant=round(a["montant"], 2),
+                    ligne_fichier=a["ligne"],
                 )
-                for ano in resultat_audit.get("anomalies", [])
-            ]
+                for a in resultat["anomalies"]
+            ],
+            batch_size=2000,
         )
 
-    resultat_audit["audit_id"] = audit_enregistre.id
-    return Response(resultat_audit)
+    logger.info("Audit %s : %s anomalies (%s)", audit.id, audit.total_anomalies, audit.statut)
+    return Response(_detail_audit(audit), status=201)
 
 
-# --- Exports -------------------------------------------------------------------
+# --- Audits enregistrés ----------------------------------------------------------
 
-COLONNES_EXPORT = ["Gravite", "Type_Anomalie", "Date_str", "Journal", "Piece", "Compte", "Libelle", "Debit", "Credit"]
-
-
-def _lire_rapport(request):
-    data = request.data if isinstance(request.data, dict) else json.loads(request.body or "{}")
-    anomalies = data.get("anomalies") or []
-    stats = data.get("stats") or {}
-    if not isinstance(anomalies, list) or not isinstance(stats, dict):
-        raise ValueError("Données de rapport invalides.")
-    return anomalies, stats
-
-
-def _nombre(valeur):
-    try:
-        return float(valeur)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-@api_view(["POST"])
-def export_excel(request):
-    try:
-        anomalies, stats = _lire_rapport(request)
-    except (ValueError, json.JSONDecodeError):
-        return erreur("Données de rapport invalides.")
-
-    try:
-        output = BytesIO()
-        with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
-            pd.DataFrame(
-                {
-                    "Total Anomalies": [int(_nombre(stats.get("total_anomalies", 0)))],
-                    "Montant Total Risque (€)": [_nombre(stats.get("montant_risque", 0.0))],
-                }
-            ).to_excel(writer, sheet_name="SYNTHESE", index=False)
-
-            if anomalies:
-                df_anomalies = pd.DataFrame(anomalies)
-                cols = [c for c in COLONNES_EXPORT if c in df_anomalies.columns]
-                df_anomalies[cols].to_excel(writer, sheet_name="DETAILS", index=False)
-                worksheet = writer.sheets["DETAILS"]
-                for i in range(len(cols)):
-                    worksheet.set_column(i, i, 20)
-            else:
-                pd.DataFrame(["Aucune anomalie"]).to_excel(
-                    writer, sheet_name="DETAILS", header=False, index=False
-                )
-    except Exception:
-        logger.exception("Échec de la génération de l'export Excel")
-        return erreur("Impossible de générer le rapport Excel.", status=500)
-
-    response = HttpResponse(
-        output.getvalue(),
-        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+@api_view(["GET"])
+def historique_audits(request):
+    audits = (
+        AuditFEC.objects.filter(utilisateur=request.user)
+        .select_related("dossier")
+        .annotate(a_revoir=Count("anomalies", filter=Q(anomalies__statut_revue="A_REVOIR")))
+        .order_by("-date_audit")
     )
-    response["Content-Disposition"] = 'attachment; filename="Rapport_Audit_FEC.xlsx"'
-    return response
+    dossier = request.query_params.get("dossier")
+    if dossier:
+        audits = audits.filter(dossier_id=dossier)
+    return Response([_resume_audit(a, a.a_revoir) for a in audits])
+
+
+@api_view(["GET", "DELETE"])
+def audit_detail(request, audit_id):
+    audit = _audit_de(request, audit_id)
+    if request.method == "DELETE":
+        dossier = audit.dossier
+        audit.delete()
+        if not dossier.audits.exists():
+            dossier.delete()
+        return Response(status=204)
+    return Response(_detail_audit(audit))
+
+
+@api_view(["PATCH"])
+def anomalie_revue(request, anomalie_id):
+    anomalie = get_object_or_404(Anomalie, pk=anomalie_id, audit__utilisateur=request.user)
+    statut = request.data.get("statut_revue")
+    commentaire = request.data.get("commentaire")
+    if statut is not None:
+        if statut not in STATUTS_REVUE:
+            return erreur("Statut de revue inconnu.")
+        anomalie.statut_revue = statut
+    if commentaire is not None:
+        anomalie.commentaire = str(commentaire)[:2000]
+    anomalie.date_revue = timezone.now()
+    anomalie.revu_par = request.user
+    anomalie.save(update_fields=["statut_revue", "commentaire", "date_revue", "revu_par"])
+    return Response(_anomalie_json(anomalie))
 
 
 @api_view(["POST"])
-def export_pdf(request):
-    try:
-        anomalies, stats = _lire_rapport(request)
-    except (ValueError, json.JSONDecodeError):
-        return erreur("Données de rapport invalides.")
+def revue_groupee(request, audit_id):
+    """Applique un statut de revue à plusieurs anomalies (par identifiants ou par règle)."""
+    audit = _audit_de(request, audit_id)
+    statut = request.data.get("statut_revue")
+    if statut not in STATUTS_REVUE:
+        return erreur("Statut de revue inconnu.")
+    anomalies = audit.anomalies.all()
+    ids = request.data.get("ids")
+    regle = request.data.get("regle")
+    if isinstance(ids, list) and ids:
+        anomalies = anomalies.filter(id__in=[i for i in ids if isinstance(i, int)])
+    elif regle in REGLES:
+        anomalies = anomalies.filter(regle=regle)
+    else:
+        return erreur("Indiquez les anomalies (ids) ou la règle concernée.")
+    nombre = anomalies.update(statut_revue=statut, date_revue=timezone.now(), revu_par=request.user)
+    return Response({"success": True, "modifiees": nombre})
 
-    try:
-        output = BytesIO()
-        doc = SimpleDocTemplate(output, pagesize=landscape(A4))
-        styles = getSampleStyleSheet()
-        elements = [
-            Paragraph("Rapport d'Audit FEC - Synthèse", styles["Title"]),
-            Spacer(1, 15),
-            Paragraph(
-                f"<b>Total des anomalies détectées :</b> {int(_nombre(stats.get('total_anomalies', 0)))}<br/>"
-                f"<b>Montant global du risque financier :</b> {_nombre(stats.get('montant_risque', 0.0)):,.2f} €".replace(",", " "),
-                styles["Normal"],
-            ),
-            Spacer(1, 20),
-        ]
 
-        if anomalies:
-            table_data = [["Gravité", "Règle enfreinte", "JRN", "Pièce", "Compte", "Libellé", "Débit", "Crédit"]]
-            for ano in anomalies[:150]:
-                table_data.append([
-                    escape(str(ano.get("Gravite", ""))),
-                    escape(str(ano.get("Type_Anomalie", ""))[:30]),
-                    escape(str(ano.get("Journal", ""))),
-                    escape(str(ano.get("Piece", ""))[:15]),
-                    escape(str(ano.get("Compte", ""))),
-                    escape(str(ano.get("Libelle", ""))[:25]),
-                    f"{_nombre(ano.get('Debit')):.2f}",
-                    f"{_nombre(ano.get('Credit')):.2f}",
-                ])
-            table = Table(table_data)
-            table.setStyle(TableStyle([
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e293b")),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                ("FONTSIZE", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 8),
-                ("BACKGROUND", (0, 1), (-1, -1), colors.HexColor("#f8fafc")),
-                ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-            ]))
-            elements.append(table)
-            if len(anomalies) > 150:
-                elements.append(Spacer(1, 10))
-                elements.append(Paragraph(
-                    f"… {len(anomalies) - 150} anomalies supplémentaires : voir l'export Excel.",
-                    styles["Italic"],
-                ))
+@api_view(["GET"])
+def export_audit(request, audit_id, format_export):
+    if format_export not in ("excel", "pdf"):
+        return erreur("Format d'export inconnu (excel ou pdf).", status=404)
+    audit = _audit_de(request, audit_id)
+    try:
+        if format_export == "excel":
+            contenu = rapport_excel(audit)
+            mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            nom = nom_rapport(audit, "xlsx")
         else:
-            elements.append(Paragraph("Aucune anomalie détectée. Fichier conforme.", styles["Normal"]))
-
-        doc.build(elements)
+            contenu = rapport_pdf(audit)
+            mime = "application/pdf"
+            nom = nom_rapport(audit, "pdf")
     except Exception:
-        logger.exception("Échec de la génération de l'export PDF")
-        return erreur("Impossible de générer le rapport PDF.", status=500)
-
-    response = HttpResponse(output.getvalue(), content_type="application/pdf")
-    response["Content-Disposition"] = 'attachment; filename="Rapport_Audit_FEC.pdf"'
+        logger.exception("Échec de l'export %s de l'audit %s", format_export, audit.id)
+        return erreur("Impossible de générer le rapport.", status=500)
+    response = HttpResponse(contenu, content_type=mime)
+    response["Content-Disposition"] = f'attachment; filename="{nom}"'
+    response["Access-Control-Expose-Headers"] = "Content-Disposition"
     return response
+
+
+@api_view(["GET"])
+def dossiers(request):
+    qs = (
+        DossierClient.objects.filter(proprietaire=request.user)
+        .annotate(nb_audits=Count("audits"), dernier_audit=Max("audits__date_audit"))
+        .order_by("nom")
+    )
+    return Response([
+        {
+            "id": d.id,
+            "nom": d.nom,
+            "siren": d.siren,
+            "nb_audits": d.nb_audits,
+            "dernier_audit": d.dernier_audit.isoformat() if d.dernier_audit else None,
+        }
+        for d in qs
+    ])

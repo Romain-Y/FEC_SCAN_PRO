@@ -62,6 +62,14 @@ class AuditFEC(models.Model):
     total_anomalies = models.PositiveIntegerField(default=0)
     montant_risque = models.DecimalField(max_digits=15, decimal_places=2, default=0.00)
 
+    # Exercice et contrôles d'intégrité détaillés
+    date_debut_exercice = models.DateField(null=True, blank=True)
+    date_fin_exercice = models.DateField(null=True, blank=True)
+    total_debit = models.DecimalField(max_digits=17, decimal_places=2, default=0.00)
+    total_credit = models.DecimalField(max_digits=17, decimal_places=2, default=0.00)
+    metadonnees = models.JSONField(default=dict, blank=True)
+    stats = models.JSONField(default=dict, blank=True)
+
     class Meta:
         verbose_name = "Audit FEC"
         verbose_name_plural = "Audits FEC"
@@ -95,10 +103,31 @@ class Anomalie(models.Model):
     debit = models.DecimalField(max_digits=15, decimal_places=2, default=0.00)
     credit = models.DecimalField(max_digits=15, decimal_places=2, default=0.00)
 
+    # Informations complémentaires du moteur d'audit
+    regle = models.CharField(max_length=40, blank=True, default="", db_index=True)
+    detail = models.CharField(max_length=500, blank=True, default="")
+    ecriture_num = models.CharField(max_length=50, blank=True, default="")
+    compte_lib = models.CharField(max_length=255, blank=True, default="")
+    montant = models.DecimalField(max_digits=15, decimal_places=2, default=0.00)
+    ligne_fichier = models.PositiveIntegerField(null=True, blank=True)
+
+    # Revue par l'expert-comptable
+    REVUE_CHOICES = [
+        ('A_REVOIR', 'À revoir'),
+        ('JUSTIFIEE', 'Justifiée'),
+        ('A_CORRIGER', 'À corriger'),
+        ('CORRIGEE', 'Corrigée'),
+    ]
+    statut_revue = models.CharField(max_length=20, choices=REVUE_CHOICES, default='A_REVOIR', db_index=True)
+    commentaire = models.TextField(blank=True, default="")
+    date_revue = models.DateTimeField(null=True, blank=True)
+    revu_par = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+
     class Meta:
         verbose_name = "Anomalie"
         verbose_name_plural = "Anomalies"
-        ordering = ['-gravite', 'compte']
+        # Les anomalies sont enregistrées déjà triées par gravité.
+        ordering = ['id']
 
     def __str__(self):
         return f"{self.gravite} - {self.type_anomalie} (Compte {self.compte})"
