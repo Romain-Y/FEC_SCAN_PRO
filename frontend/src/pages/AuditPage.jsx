@@ -174,7 +174,9 @@ export default function AuditPage({ id, regles, onDeleted }) {
       <Corrections
         auditId={id}
         corrections={data.corrections || []}
+        companyId={audit.pennylane_company_id}
         onChange={(maj) => setData((d) => ({ ...d, corrections: d.corrections.map((c) => (c.id === maj.id ? maj : c)) }))}
+        onReplace={(corrections) => setData((d) => ({ ...d, corrections }))}
       />
     </div>
   )

@@ -13,6 +13,9 @@
 | Fichier FEC complet | envoi par le comptable | **non conservé** : analysé en mémoire puis abandonné |
 | Lignes d'écritures en anomalie (date, compte, libellé, montants…) | moteur d'audit | jusqu'à suppression de l'audit |
 | Commentaires de revue | saisie du comptable | jusqu'à suppression de l'audit |
+| Écritures de correction (comptes, tiers, libellés, montants) | moteur d'audit / comptable | jusqu'à suppression de l'audit |
+| Jeton d'API Pennylane du comptable | saisie du comptable | **chiffré**, jusqu'à sa suppression par le comptable |
+| Identifiant de la société dans Pennylane | saisie du comptable | avec le dossier client |
 
 Les libellés d'écritures et les comptes auxiliaires peuvent contenir des noms de personnes physiques
 (clients, fournisseurs, salariés) : ce sont des données personnelles au sens du RGPD.
@@ -24,6 +27,9 @@ Les libellés d'écritures et les comptes auxiliaires peuvent contenir des noms 
 - L'éditeur de FEC SCAN PRO est **sous-traitant** (article 28 du RGPD) : il traite ces données uniquement
   pour fournir le service. Un contrat de sous-traitance (DPA) doit être signé avec chaque cabinet client.
 - L'hébergeur (`[nom de l'hébergeur]`) est un sous-traitant ultérieur.
+- **Pennylane** : à la demande du comptable, les écritures validées sont transmises au logiciel Pennylane qu'utilise déjà
+  le cabinet. Pennylane agit pour le compte du cabinet (contrat entre le cabinet et Pennylane) ; FEC SCAN PRO
+  n'y envoie que les écritures explicitement validées et envoyées par le comptable.
 
 ## 3. Mesures déjà en place dans l'application
 
@@ -33,6 +39,7 @@ Les libellés d'écritures et les comptes auxiliaires peuvent contenir des noms 
 - HTTPS obligatoire en production (HSTS), cookies sécurisés.
 - Le fichier FEC n'est jamais enregistré sur le disque ni en base.
 - Suppression d'un audit (et de ses anomalies) depuis l'interface.
+- Jetons Pennylane chiffrés en base (Fernet), jamais réaffichés ni journalisés ; suppression possible à tout moment.
 
 ## 4. Points restant à traiter
 

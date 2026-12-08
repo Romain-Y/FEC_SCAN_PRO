@@ -139,6 +139,7 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "auth": os.environ.get("THROTTLE_AUTH", "10/minute"),
         "upload": os.environ.get("THROTTLE_UPLOAD", "30/hour"),
+        "pennylane": os.environ.get("THROTTLE_PENNYLANE", "60/hour"),
     },
 }
 
@@ -160,6 +161,11 @@ CORS_EXPOSE_HEADERS = ["Content-Disposition"]
 FEC_MAX_UPLOAD_MB = int(os.environ.get("FEC_MAX_UPLOAD_MB", "50"))
 DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
+
+# --- Connecteur Pennylane --------------------------------------------------
+PENNYLANE_API_URL = os.environ.get("PENNYLANE_API_URL", "https://app.pennylane.com/api/external/v2")
+# Clé de chiffrement des jetons Pennylane (à défaut, dérivée de DJANGO_SECRET_KEY).
+FEC_ENCRYPTION_KEY = os.environ.get("FEC_ENCRYPTION_KEY", "")
 
 # --- Durcissement en production --------------------------------------------
 if not DEBUG:

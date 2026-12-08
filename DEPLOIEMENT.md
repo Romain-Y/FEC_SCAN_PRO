@@ -51,6 +51,8 @@ Dans `.env`, renseignez au minimum :
 - `DJANGO_SECRET_KEY` : générez-la avec
   `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`
 - `POSTGRES_PASSWORD` : un mot de passe long et unique (même commande).
+- `FEC_ENCRYPTION_KEY` : clé de chiffrement des jetons Pennylane (même commande). Conservez-la avec vos
+  sauvegardes : si elle change, les comptables devront ressaisir leur jeton Pennylane.
 - Vérifiez `DJANGO_ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS` et `CORS_ALLOWED_ORIGINS` (vos domaines).
 
 Le fichier `.env` ne doit jamais être commité ni partagé.

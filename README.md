@@ -53,6 +53,13 @@ Les écritures validées s'exportent dans le journal choisi (`OD` par défaut) :
 
 Après import, un nouvel export du FEC depuis le logiciel permet de relancer l'audit pour vérifier les corrections.
 
+### Envoi direct dans Pennylane
+Pour les dossiers tenus sur Pennylane, les écritures validées sont créées directement dans la comptabilité du client (API Pennylane v2), sans fichier intermédiaire :
+1. **Jeton** : dans Pennylane, *Paramètres du cabinet › Jetons API › Générer un jeton*, avec les droits `journals:readonly`, `ledger_accounts:all` et `ledger_entries:all`. Un jeton propre à une société fonctionne aussi. Le jeton est conservé **chiffré** et n'est plus jamais affiché.
+2. **Société** : avec un jeton cabinet, l'identifiant de la société dans Pennylane (mémorisé pour le dossier).
+3. **Correspondance** : l'application cherche chaque compte dans le plan Pennylane du client (numéro identique ou équivalent, tiers retrouvé par son nom) et ne présélectionne que les correspondances sûres ; le comptable choisit les autres (par exemple entre deux variantes de TVA). Un compte général absent peut être créé ; un tiers (401/411) jamais, pour ne pas créer de fournisseur ou de client par erreur.
+4. **Envoi** dans le journal choisi (OD proposé), pièce `FECSCAN-<audit>-<écriture>`. Chaque écriture n'est envoyée qu'une fois et n'est plus modifiable ensuite dans FEC SCAN PRO.
+
 ---
 
 ## 2. Architecture
@@ -70,11 +77,12 @@ Après import, un nouvel export du FEC depuis le logiciel permet de relancer l'a
 backend/
   core/settings.py       configuration (lue depuis les variables d'environnement)
   api/audit_logic.py     moteur d'audit : lecture du FEC, exercice, 15 contrôles
+  api/pennylane.py       connecteur Pennylane (jeton chiffré, correspondance des comptes, envoi)
   api/corrections.py     propositions d'écritures de correction, fichiers d'import FEC / CSV
   api/demo.py            génération du FEC de démonstration
   api/exports.py         rapports PDF et Excel
   api/views.py           routes de l'API
-  api/models.py          DossierClient, AuditFEC, Anomalie, EcritureCorrection
+  api/models.py          DossierClient, AuditFEC, Anomalie, EcritureCorrection, ConnexionPennylane
   api/tests/             tests automatisés
 frontend/src/
   api.js                 client HTTP (jetons, renouvellement de session, téléchargements)
@@ -133,7 +141,7 @@ L'application est disponible sur http://localhost:5173.
 ### Tests
 
 ```bash
-cd backend && python manage.py test api      # 72 tests : contrôles, formats, exercice, corrections, API
+cd backend && python manage.py test api      # 82 tests : contrôles, formats, exercice, corrections, Pennylane (serveur simulé), API
 cd frontend && npm run lint && npm run build
 ```
 
@@ -153,6 +161,8 @@ Les mêmes vérifications tournent automatiquement sur GitHub à chaque push (`.
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT` | connexion PostgreSQL |
 | `FEC_MAX_UPLOAD_MB` | taille maximale d'un FEC (50 Mo par défaut) |
 | `JWT_ACCESS_MINUTES`, `JWT_REFRESH_DAYS` | durée de vie des jetons de connexion |
+| `FEC_ENCRYPTION_KEY` | clé de chiffrement des jetons Pennylane (à défaut, dérivée de `DJANGO_SECRET_KEY` : changer l'une ou l'autre oblige à ressaisir les jetons) |
+| `PENNYLANE_API_URL` | adresse de l'API Pennylane (par défaut `https://app.pennylane.com/api/external/v2`) |
 | `VITE_API_URL` (frontend) | URL de l'API (`/api` en production) |
 
 ---
@@ -172,6 +182,9 @@ Les mêmes vérifications tournent automatiquement sur GitHub à chaque push (`.
 | PATCH | `/api/anomalies/<id>/` | statut de revue et commentaire d'une anomalie |
 | PATCH | `/api/corrections/<id>/` | modifier, valider (`statut: VALIDEE`), rejeter ou rouvrir une écriture de correction |
 | GET | `/api/audits/<id>/corrections/export/fec/` · `/csv/` | écritures validées à importer (`?journal=OD`) |
+| GET, PUT, DELETE | `/api/pennylane/connexion/` | jeton Pennylane du comptable (`jeton`), jamais renvoyé |
+| POST | `/api/audits/<id>/pennylane/preparer/` | journaux et correspondance proposée des comptes (`company_id`) |
+| POST | `/api/audits/<id>/pennylane/envoyer/` | création des écritures validées (`company_id`, `journal_id`, `comptes`) |
 | GET | `/api/demo/fec/` | FEC fictif de démonstration |
 
 Toutes les routes, sauf les routes publiques, exigent un jeton JWT. Chaque comptable n'accède qu'à ses propres dossiers.

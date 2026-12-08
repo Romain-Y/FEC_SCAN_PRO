@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Anomalie, AuditFEC, DossierClient, EcritureCorrection
+from .models import Anomalie, AuditFEC, ConnexionPennylane, DossierClient, EcritureCorrection
 
 
 @admin.register(DossierClient)
@@ -28,3 +28,14 @@ class AnomalieAdmin(admin.ModelAdmin):
 class EcritureCorrectionAdmin(admin.ModelAdmin):
     list_display = ("audit", "regle", "titre", "statut", "date_ecriture")
     list_filter = ("statut", "regle")
+
+
+@admin.register(ConnexionPennylane)
+class ConnexionPennylaneAdmin(admin.ModelAdmin):
+    # Le jeton chiffré n'est jamais affiché.
+    list_display = ("utilisateur", "apercu", "date_maj")
+    fields = ("utilisateur", "apercu", "date_maj")
+    readonly_fields = ("utilisateur", "apercu", "date_maj")
+
+    def has_add_permission(self, request):
+        return False

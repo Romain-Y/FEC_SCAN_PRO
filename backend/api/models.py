@@ -11,6 +11,7 @@ class DossierClient(models.Model):
     )
     nom = models.CharField(max_length=255, verbose_name="Nom du client")
     siren = models.CharField(max_length=9, blank=True, default="", db_index=True, verbose_name="Numéro SIREN")
+    pennylane_company_id = models.CharField(max_length=20, blank=True, default="", verbose_name="ID de la société dans Pennylane")
     date_creation = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -155,6 +156,9 @@ class EcritureCorrection(models.Model):
     commentaire = models.TextField(blank=True, default="")
     date_validation = models.DateTimeField(null=True, blank=True)
     valide_par = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    # Envoi dans Pennylane : une écriture n'est envoyée qu'une fois.
+    pennylane_id = models.CharField(max_length=40, blank=True, default="")
+    date_envoi = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         verbose_name = "Écriture de correction"
@@ -163,3 +167,19 @@ class EcritureCorrection(models.Model):
 
     def __str__(self):
         return f"{self.titre} ({self.get_statut_display()})"
+
+
+class ConnexionPennylane(models.Model):
+    """Jeton d'API Pennylane du comptable (jeton cabinet ou jeton société), conservé chiffré."""
+
+    utilisateur = models.OneToOneField(User, on_delete=models.CASCADE, related_name='pennylane')
+    jeton_chiffre = models.TextField()
+    apercu = models.CharField(max_length=12, blank=True, default="")
+    date_maj = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Connexion Pennylane"
+        verbose_name_plural = "Connexions Pennylane"
+
+    def __str__(self):
+        return f"Pennylane - {self.utilisateur} (…{self.apercu})"

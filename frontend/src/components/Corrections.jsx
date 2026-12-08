@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { downloadFile, sendJSON } from '../api'
 import { STATUTS_CORRECTION, dateFr, euros, nombre } from '../format'
 import { Alert, Badge, Button, Card, Spinner, inputBase } from './ui'
+import EnvoiPennylane from './Pennylane'
 
 // Montants saisis au format français (virgule) ou anglais (point).
 const lireMontant = (v) => {
@@ -38,8 +39,9 @@ function verifier(lignes) {
   return { erreur: null, debit, credit }
 }
 
-export default function Corrections({ auditId, corrections, onChange }) {
+export default function Corrections({ auditId, companyId, corrections, onChange, onReplace }) {
   const [filtre, setFiltre] = useState('A_TRAITER')
+  const [pennylane, setPennylane] = useState(false)
   const [journal, setJournal] = useState('OD')
   const [exportant, setExportant] = useState('')
   const [erreurExport, setErreurExport] = useState('')
@@ -47,6 +49,7 @@ export default function Corrections({ auditId, corrections, onChange }) {
   const compte = Object.fromEntries(Object.keys(STATUTS_CORRECTION).map((k) => [k, 0]))
   corrections.forEach((c) => { compte[c.statut] += 1 })
   const aTraiter = compte.A_COMPLETER + compte.PROPOSEE
+  const aEnvoyer = corrections.filter((c) => c.statut === 'VALIDEE' && !c.pennylane_id).length
 
   const visibles = corrections.filter((c) =>
     filtre === 'TOUTES' ? true : filtre === 'A_TRAITER' ? ['A_COMPLETER', 'PROPOSEE'].includes(c.statut) : c.statut === filtre)
@@ -94,6 +97,9 @@ export default function Corrections({ auditId, corrections, onChange }) {
           <Button variant="secondary" size="sm" disabled={!compte.VALIDEE || Boolean(exportant)} onClick={() => exporter('csv')}>
             {exportant === 'csv' && <Spinner className="h-3 w-3" />} Export CSV
           </Button>
+          <Button size="sm" className="bg-violet-700 hover:bg-violet-600 disabled:bg-violet-300" disabled={!aEnvoyer} onClick={() => setPennylane(true)}>
+            Envoyer dans Pennylane{aEnvoyer ? ` (${aEnvoyer})` : ''}
+          </Button>
         </>
       }
     >
@@ -103,6 +109,15 @@ export default function Corrections({ auditId, corrections, onChange }) {
         dans le logiciel comptable du dossier (format FEC ou CSV), dans le journal indiqué.
       </p>
       {erreurExport && <div className="mt-3"><Alert>{erreurExport}</Alert></div>}
+      {pennylane && (
+        <EnvoiPennylane
+          auditId={auditId}
+          companyIdInitial={companyId}
+          nbAEnvoyer={aEnvoyer}
+          onCorrections={onReplace}
+          onFermer={() => setPennylane(false)}
+        />
+      )}
 
       {!corrections.length ? (
         <p className="py-8 text-center text-sm text-slate-500">Aucune écriture de correction n'est proposée pour cet audit.</p>
@@ -124,7 +139,7 @@ export default function Corrections({ auditId, corrections, onChange }) {
           </div>
           <div className="mt-4 space-y-3">
             {visibles.length ? (
-              visibles.map((c) => <EcritureCorrection key={c.id} correction={c} onChange={onChange} deplier={visibles.length <= 5} />)
+              visibles.map((c) => <EcritureCorrection key={c.id} auditId={auditId} correction={c} onChange={onChange} deplier={visibles.length <= 5} />)
             ) : (
               <p className="py-6 text-center text-sm text-slate-500">
                 {filtre === 'A_TRAITER' ? 'Toutes les propositions ont été traitées.' : 'Aucune écriture dans cette catégorie.'}
@@ -138,7 +153,7 @@ export default function Corrections({ auditId, corrections, onChange }) {
   )
 }
 
-function EcritureCorrection({ correction, onChange, deplier }) {
+function EcritureCorrection({ auditId, correction, onChange, deplier }) {
   // Peu de propositions : tout est déplié ; beaucoup : seules celles à compléter le sont.
   const [ouverte, setOuverte] = useState(correction.statut === 'A_COMPLETER' || (deplier && correction.statut === 'PROPOSEE'))
   const [saisie, setSaisie] = useState(() => brouillon(correction))
@@ -195,6 +210,7 @@ function EcritureCorrection({ correction, onChange, deplier }) {
         <span className="text-slate-400" aria-hidden="true">{ouverte ? '▾' : '▸'}</span>
         <span className="min-w-0 flex-1 text-sm font-medium text-slate-900">{correction.titre}</span>
         <span className="tabular text-sm text-slate-600">{euros(total)}</span>
+        {correction.pennylane_id && <Badge className="bg-violet-50 text-violet-700 ring-violet-600/20">Dans Pennylane</Badge>}
         <Badge className={statut.badge}>{statut.label}</Badge>
       </button>
 
@@ -279,7 +295,11 @@ function EcritureCorrection({ correction, onChange, deplier }) {
               {controle.erreur || 'Écriture équilibrée et complète : prête à être validée.'}
             </p>
           )}
-          {correction.statut === 'VALIDEE' && correction.date_validation && (
+          {correction.pennylane_id ? (
+            <p className="text-sm text-violet-700">
+              Envoyée dans Pennylane le {dateFr(correction.date_envoi)} (pièce FECSCAN-{auditId}-{correction.id}) : toute modification se fait désormais dans Pennylane.
+            </p>
+          ) : correction.statut === 'VALIDEE' && correction.date_validation && (
             <p className="text-sm text-emerald-700">Validée le {dateFr(correction.date_validation)} : incluse dans les exports.</p>
           )}
 
@@ -308,9 +328,11 @@ function EcritureCorrection({ correction, onChange, deplier }) {
             )}
             {figee && (
               <>
-                <Button variant="secondary" onClick={() => envoyer('rouvrir', 'PROPOSEE')} disabled={Boolean(envoi)}>
-                  {envoi === 'rouvrir' && <Spinner />} {correction.statut === 'VALIDEE' ? 'Annuler la validation' : 'Remettre en proposition'}
-                </Button>
+                {!correction.pennylane_id && (
+                  <Button variant="secondary" onClick={() => envoyer('rouvrir', 'PROPOSEE')} disabled={Boolean(envoi)}>
+                    {envoi === 'rouvrir' && <Spinner />} {correction.statut === 'VALIDEE' ? 'Annuler la validation' : 'Remettre en proposition'}
+                  </Button>
+                )}
                 {saisie.commentaire !== (correction.commentaire || '') && (
                   <Button variant="ghost" onClick={() => envoyer('commentaire')} disabled={Boolean(envoi)}>Enregistrer le commentaire</Button>
                 )}

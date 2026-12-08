@@ -21,7 +21,8 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from .audit_logic import REGLES, catalogue_regles, executer_audit_complet, infos_nom_fichier
 from .exports import nom_rapport, rapport_excel, rapport_pdf
 from .corrections import JOURNAL_VALIDE, erreur_validation, fichier_csv, fichier_fec, normaliser_lignes
-from .models import Anomalie, AuditFEC, DossierClient, EcritureCorrection
+from .models import Anomalie, AuditFEC, ConnexionPennylane, DossierClient, EcritureCorrection
+from . import pennylane
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,10 @@ class AuthThrottle(AnonRateThrottle):
 
 class UploadThrottle(UserRateThrottle):
     scope = "upload"
+
+
+class PennylaneThrottle(UserRateThrottle):
+    scope = "pennylane"
 
 
 class ConnexionView(TokenObtainPairView):
@@ -110,6 +115,8 @@ def _correction_json(c):
         "statut": c.statut,
         "commentaire": c.commentaire,
         "date_validation": c.date_validation.isoformat() if c.date_validation else None,
+        "pennylane_id": c.pennylane_id,
+        "date_envoi": c.date_envoi.isoformat() if c.date_envoi else None,
     }
 
 
@@ -130,6 +137,7 @@ def _resume_audit(audit, a_revoir=None):
         "equilibre_debit_credit": audit.equilibre_debit_credit,
         "structure_18_colonnes_valide": audit.structure_18_colonnes_valide,
         "anomalies_a_revoir": a_revoir,
+        "pennylane_company_id": audit.dossier.pennylane_company_id,
     }
 
 
@@ -463,6 +471,8 @@ def correction_detail(request, correction_id):
         return erreur("Statut inconnu.")
 
     modifie_contenu = any(k in donnees for k in ("lignes", "date", "libelle"))
+    if correction.pennylane_id and (modifie_contenu or statut != correction.statut):
+        return erreur("Cette écriture a déjà été envoyée dans Pennylane : corrigez-la directement dans Pennylane.")
     if modifie_contenu and correction.statut == "VALIDEE" and statut == "VALIDEE":
         return erreur("Cette écriture est validée : remettez-la en proposition avant de la modifier.")
 
@@ -522,3 +532,141 @@ def export_corrections(request, audit_id, format_export):
     response = HttpResponse(contenu, content_type=mime)
     response["Content-Disposition"] = f'attachment; filename="{nom}"'
     return response
+
+
+# --- Connecteur Pennylane -------------------------------------------------------
+
+JETON_VALIDE = re.compile(r"^[A-Za-z0-9._\-]{20,500}$")
+COMPANY_ID_VALIDE = re.compile(r"^\d{1,15}$")
+
+
+def _connexion_json(connexion):
+    return {"configure": bool(connexion), "apercu": connexion.apercu if connexion else "",
+            "date_maj": connexion.date_maj.isoformat() if connexion else None}
+
+
+@api_view(["GET", "PUT", "DELETE"])
+def pennylane_connexion(request):
+    """Jeton d'API Pennylane du comptable (jamais renvoyé en clair)."""
+    connexion = ConnexionPennylane.objects.filter(utilisateur=request.user).first()
+    if request.method == "DELETE":
+        if connexion:
+            connexion.delete()
+        return Response(_connexion_json(None))
+    if request.method == "PUT":
+        jeton = str(request.data.get("jeton", "")).strip()
+        if not JETON_VALIDE.match(jeton):
+            return erreur("Jeton Pennylane invalide : copiez-le tel qu'affiché par Pennylane lors de sa création.")
+        connexion = connexion or ConnexionPennylane(utilisateur=request.user)
+        connexion.jeton_chiffre = pennylane.chiffrer(jeton)
+        connexion.apercu = jeton[-4:]
+        connexion.save()
+    return Response(_connexion_json(connexion))
+
+
+def _client_pennylane(request, audit):
+    """Client Pennylane pour la société du dossier ; enregistre l'identifiant de société saisi."""
+    connexion = ConnexionPennylane.objects.filter(utilisateur=request.user).first()
+    if not connexion:
+        raise pennylane.ErreurPennylane("Enregistrez d'abord votre jeton d'API Pennylane.")
+    company_id = str(request.data.get("company_id", audit.dossier.pennylane_company_id) or "").strip()
+    if company_id and not COMPANY_ID_VALIDE.match(company_id):
+        raise pennylane.ErreurPennylane("L'identifiant de société Pennylane est un nombre (visible dans l'adresse de la société dans Pennylane).")
+    if company_id != audit.dossier.pennylane_company_id:
+        audit.dossier.pennylane_company_id = company_id
+        audit.dossier.save(update_fields=["pennylane_company_id"])
+    return pennylane.ClientPennylane(pennylane.dechiffrer(connexion.jeton_chiffre), company_id)
+
+
+def _a_envoyer(audit):
+    return list(audit.corrections.filter(statut="VALIDEE", pennylane_id="").order_by("id"))
+
+
+@api_view(["POST"])
+@throttle_classes([PennylaneThrottle])
+def pennylane_preparer(request, audit_id):
+    """Journaux de la société et correspondance proposée entre les comptes des écritures et le plan Pennylane."""
+    audit = _audit_de(request, audit_id)
+    corrections = _a_envoyer(audit)
+    if not corrections:
+        return erreur("Aucune écriture validée à envoyer.")
+    try:
+        client = _client_pennylane(request, audit)
+        journaux = client.journaux()
+        comptes = []
+        for compte in pennylane.comptes_a_rapprocher(corrections):
+            candidats, suggere = pennylane.rapprocher(client, compte)
+            comptes.append({**compte, "candidats": candidats, "suggere": suggere, "creable": pennylane.peut_creer(compte)})
+    except pennylane.ErreurPennylane as e:
+        return erreur(str(e), status=502 if e.status and e.status >= 500 else 400)
+
+    journaux = [{"id": j["id"], "code": j.get("code", ""), "libelle": j.get("label", ""), "type": j.get("type", "")} for j in journaux]
+    journal_od = next((j["id"] for j in journaux if j["code"].upper() == "OD"), None)
+    return Response({
+        "company_id": audit.dossier.pennylane_company_id,
+        "ecritures": [{"id": c.id, "titre": c.titre} for c in corrections],
+        "journaux": journaux,
+        "journal_suggere": journal_od,
+        "comptes": comptes,
+    })
+
+
+@api_view(["POST"])
+@throttle_classes([PennylaneThrottle])
+def pennylane_envoyer(request, audit_id):
+    """Crée dans Pennylane les écritures validées non encore envoyées."""
+    audit = _audit_de(request, audit_id)
+    corrections = _a_envoyer(audit)
+    if not corrections:
+        return erreur("Aucune écriture validée à envoyer.")
+    journal_id = str(request.data.get("journal_id", "")).strip()
+    if not COMPANY_ID_VALIDE.match(journal_id):
+        return erreur("Choisissez le journal Pennylane dans lequel enregistrer les écritures.")
+    choix = request.data.get("comptes")
+    if not isinstance(choix, dict):
+        return erreur("Correspondance des comptes manquante.")
+    a_rapprocher = pennylane.comptes_a_rapprocher(corrections)
+    correspondance = {}
+    for compte in a_rapprocher:
+        valeur = str(choix.get(compte["cle"], "")).strip()
+        libelle = f"{compte['compte']}{' / ' + compte['aux_num'] if compte['aux_num'] else ''}"
+        if valeur == "creer" and pennylane.peut_creer(compte):
+            correspondance[compte["cle"]] = "creer"
+        elif COMPANY_ID_VALIDE.match(valeur):
+            correspondance[compte["cle"]] = valeur
+        else:
+            return erreur(f"Choisissez le compte Pennylane correspondant au compte {libelle}.")
+
+    envoyees, erreurs = [], []
+    try:
+        client = _client_pennylane(request, audit)
+        for compte in a_rapprocher:
+            if correspondance[compte["cle"]] == "creer":
+                cree = client.creer_compte(compte["compte"], compte["compte_lib"])
+                correspondance[compte["cle"]] = str(cree["id"])
+        for correction in corrections:
+            with transaction.atomic():
+                # Verrou : une écriture ne part qu'une fois, même en cas de double clic.
+                verrou = EcritureCorrection.objects.select_for_update().get(pk=correction.pk)
+                if verrou.pennylane_id or verrou.statut != "VALIDEE":
+                    continue
+                try:
+                    reponse = client.creer_ecriture(pennylane.corps_ecriture(verrou, journal_id, correspondance))
+                except pennylane.ErreurPennylane as e:
+                    if e.status in (401, 403):
+                        raise
+                    erreurs.append({"id": verrou.id, "titre": verrou.titre, "message": str(e)})
+                    continue
+                verrou.pennylane_id = str(reponse.get("id", ""))[:40] or "?"
+                verrou.date_envoi = timezone.now()
+                verrou.save(update_fields=["pennylane_id", "date_envoi"])
+                envoyees.append(verrou.id)
+    except pennylane.ErreurPennylane as e:
+        erreurs.append({"id": None, "titre": "", "message": str(e)})
+
+    logger.info("Audit %s : %s écriture(s) envoyée(s) dans Pennylane, %s erreur(s)", audit.id, len(envoyees), len(erreurs))
+    return Response({
+        "envoyees": envoyees,
+        "erreurs": erreurs,
+        "corrections": [_correction_json(c) for c in audit.corrections.all()],
+    })

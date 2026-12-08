@@ -27,4 +27,9 @@ urlpatterns = [
     # Écritures de correction
     path('audits/<int:audit_id>/corrections/export/<str:format_export>/', views.export_corrections, name='export_corrections'),
     path('corrections/<int:correction_id>/', views.correction_detail, name='correction_detail'),
+
+    # Connecteur Pennylane
+    path('pennylane/connexion/', views.pennylane_connexion, name='pennylane_connexion'),
+    path('audits/<int:audit_id>/pennylane/preparer/', views.pennylane_preparer, name='pennylane_preparer'),
+    path('audits/<int:audit_id>/pennylane/envoyer/', views.pennylane_envoyer, name='pennylane_envoyer'),
 ]
