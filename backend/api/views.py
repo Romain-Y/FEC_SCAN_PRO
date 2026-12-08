@@ -384,7 +384,6 @@ def export_audit(request, audit_id, format_export):
         return erreur("Impossible de générer le rapport.", status=500)
     response = HttpResponse(contenu, content_type=mime)
     response["Content-Disposition"] = f'attachment; filename="{nom}"'
-    response["Access-Control-Expose-Headers"] = "Content-Disposition"
     return response
 
 
@@ -405,3 +404,13 @@ def dossiers(request):
         }
         for d in qs
     ])
+
+
+@api_view(["GET"])
+def fec_demo(request):
+    """FEC fictif pour essayer l'outil sans données client."""
+    from .demo import NOM_FICHIER_DEMO, generer_fec_demo
+
+    response = HttpResponse(generer_fec_demo(), content_type="text/plain; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="{NOM_FICHIER_DEMO}"'
+    return response

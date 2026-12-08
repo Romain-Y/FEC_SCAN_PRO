@@ -13,6 +13,7 @@ urlpatterns = [
     # Compte et référentiel
     path('moi/', views.moi, name='moi'),
     path('regles/', views.regles, name='regles'),
+    path('demo/fec/', views.fec_demo, name='fec_demo'),
 
     # Audits
     path('upload/', views.upload_fec, name='upload_fec'),

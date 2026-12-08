@@ -148,6 +148,8 @@ CORS_ALLOWED_ORIGINS = env_list(
     "http://localhost:5173,http://127.0.0.1:5173",
 )
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS", "")
+# Permet au frontend de lire le nom des rapports téléchargés.
+CORS_EXPOSE_HEADERS = ["Content-Disposition"]
 
 # --- Envoi de fichiers FEC -------------------------------------------------
 FEC_MAX_UPLOAD_MB = int(os.environ.get("FEC_MAX_UPLOAD_MB", "50"))

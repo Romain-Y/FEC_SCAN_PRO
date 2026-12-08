@@ -1,4 +1,6 @@
 """Génération des rapports d'audit (Excel et PDF) à partir d'un audit enregistré."""
+import re
+import unicodedata
 from io import BytesIO
 from xml.sax.saxutils import escape
 
@@ -94,7 +96,9 @@ def _anomalies(audit):
 
 
 def nom_rapport(audit, extension):
-    base = "".join(ch if ch.isalnum() else "_" for ch in audit.dossier.nom)[:40].strip("_") or "client"
+    # Nom de fichier en ASCII : les en-têtes HTTP ne transportent pas les accents.
+    ascii_nom = unicodedata.normalize("NFKD", audit.dossier.nom).encode("ascii", "ignore").decode()
+    base = re.sub(r"[^A-Za-z0-9]+", "_", ascii_nom)[:40].strip("_") or "client"
     annee = audit.exercice_annee or ""
     return f"Audit_FEC_{base}_{annee}_{audit.id}.{extension}"
 
@@ -175,6 +179,14 @@ def rapport_pdf(audit):
     petit_droite = ParagraphStyle("petit_droite", parent=petit, alignment=TA_RIGHT)
     cellule = ParagraphStyle("cellule", parent=styles["Normal"], fontSize=9, leading=11)
 
+    entete = ParagraphStyle("entete", parent=petit, textColor=colors.white, fontName="Helvetica-Bold")
+
+    def style_gravite(gravite):
+        return ParagraphStyle(
+            f"g_{gravite}", parent=petit, fontName="Helvetica-Bold",
+            textColor=colors.HexColor(COULEURS_GRAVITE.get(gravite, "#000000")),
+        )
+
     def p(texte, style=petit):
         return Paragraph(escape(str(texte or "")), style)
 
@@ -194,9 +206,9 @@ def rapport_pdf(audit):
 
     regles = _par_regle(audit)
     if regles:
-        donnees = [[p(c, cellule) for c in ("Gravité", "Contrôle", "Nb", "Recommandation")]]
+        donnees = [[p(c, entete) for c in ("Gravité", "Contrôle", "Nb", "Recommandation")]]
         for r in regles:
-            donnees.append([p(r["Gravité"]), p(r["Contrôle"]), p(r["Nombre"], petit_droite), p(r["Recommandation"])])
+            donnees.append([p(r["Gravité"], style_gravite(r["Gravité"])), p(r["Contrôle"]), p(r["Nombre"], petit_droite), p(r["Recommandation"])])
         t = Table(donnees, colWidths=[22 * mm, 60 * mm, 14 * mm, 177 * mm], repeatRows=1)
         style = [
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f172a")),
@@ -204,8 +216,6 @@ def rapport_pdf(audit):
             ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ]
-        for i, r in enumerate(regles, start=1):
-            style.append(("TEXTCOLOR", (0, i), (0, i), colors.HexColor(COULEURS_GRAVITE.get(r["Gravité"], "#000000"))))
         t.setStyle(TableStyle(style))
         elements += [KeepTogether([Paragraph("Synthèse par contrôle", styles["Heading2"]), t]), Spacer(1, 10)]
 
@@ -215,17 +225,17 @@ def rapport_pdf(audit):
         elements.append(Paragraph("Aucune anomalie détectée.", styles["Normal"]))
     else:
         entetes = ["Gravité", "Contrôle", "Date", "Jnl", "N°", "Compte", "Libellé / détail", "Débit", "Crédit", "Revue", "Commentaire"]
-        donnees = [[p(h, ParagraphStyle("h", parent=petit, textColor=colors.white)) for h in entetes]]
+        donnees = [[p(h, entete) for h in entetes]]
         for a in anomalies[:MAX_LIGNES_PDF]:
             libelle = a["Libellé"] + (f" — {a['Détail']}" if a["Détail"] else "")
             donnees.append([
-                p(a["Gravité"]), p(a["Contrôle"]), p(_date_fr(a["Date"]) if a["Date"] else ""),
+                p(a["Gravité"], style_gravite(a["Gravité"])), p(a["Contrôle"]), p(_date_fr(a["Date"]) if a["Date"] else ""),
                 p(a["Journal"]), p(a["N° écriture"]), p(a["Compte"]), p(libelle),
                 p(_euros(a["Débit"]) if a["Débit"] else "", petit_droite),
                 p(_euros(a["Crédit"]) if a["Crédit"] else "", petit_droite),
                 p(a["Statut de revue"]), p(a["Commentaire"]),
             ])
-        largeurs = [17, 38, 16, 9, 12, 22, 66, 20, 20, 17, 36]
+        largeurs = [18, 38, 19, 9, 12, 22, 62, 20, 20, 17, 36]
         t = Table(donnees, colWidths=[w * mm for w in largeurs], repeatRows=1)
         t.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0f172a")),

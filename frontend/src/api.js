@@ -87,3 +87,43 @@ export function publicPost(path, body) {
     body: JSON.stringify(body),
   })
 }
+
+// --- Raccourcis -------------------------------------------------------------
+
+export async function getJSON(path) {
+  const res = await apiFetch(path)
+  if (!res.ok) throw new Error(await errorMessage(res, `Erreur serveur (${res.status})`))
+  return res.json()
+}
+
+export async function sendJSON(path, method, body) {
+  const res = await apiFetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) throw new Error(await errorMessage(res, `Erreur serveur (${res.status})`))
+  return res.status === 204 ? null : res.json()
+}
+
+export async function deleteResource(path) {
+  const res = await apiFetch(path, { method: 'DELETE' })
+  if (!res.ok) throw new Error(await errorMessage(res, `Erreur serveur (${res.status})`))
+}
+
+// Télécharge un fichier renvoyé par l'API en conservant le nom proposé par le serveur.
+export async function downloadFile(path, fallbackName) {
+  const res = await apiFetch(path)
+  if (!res.ok) throw new Error(await errorMessage(res, `Erreur serveur (${res.status})`))
+  const disposition = res.headers.get('Content-Disposition') || ''
+  const match = disposition.match(/filename="?([^"]+)"?/)
+  const blob = await res.blob()
+  const url = window.URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = match ? match[1] : fallbackName
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.URL.revokeObjectURL(url)
+}

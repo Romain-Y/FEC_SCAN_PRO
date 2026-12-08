@@ -209,11 +209,23 @@ class AuditsTests(BaseAPITest):
         self.assertTrue(r.content.startswith(b"%PDF"))
         self.assertEqual(self.client.get(f"/api/audits/{self.audit_id}/export/doc/").status_code, 404)
 
+    def test_nom_de_rapport_sans_accent(self):
+        DossierClient.objects.update(nom="Boulangerie Démo & Fils")
+        r = self.client.get(f"/api/audits/{self.audit_id}/export/pdf/")
+        self.assertIn('filename="Audit_FEC_Boulangerie_Demo_Fils_2025_', r["Content-Disposition"])
+        r["Content-Disposition"].encode("ascii")
+
     def test_suppression(self):
         self.assertEqual(self.client.delete(f"/api/audits/{self.audit_id}/").status_code, 204)
         self.assertFalse(AuditFEC.objects.exists())
         self.assertFalse(Anomalie.objects.exists())
         self.assertFalse(DossierClient.objects.exists())
+
+    def test_fec_demo(self):
+        r = self.client.get("/api/demo/fec/")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(NOM_FICHIER_DEMO, r["Content-Disposition"])
+        self.assertTrue(r.content.startswith(b"JournalCode"))
 
     def test_regles(self):
         r = self.client.get("/api/regles/")
