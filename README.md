@@ -67,7 +67,7 @@ Pour les dossiers tenus sur Pennylane, les écritures validées sont créées di
 | Couche | Technologies |
 |---|---|
 | Frontend | React 19, Vite, Tailwind CSS 4, Recharts |
-| API | Python 3.12+, Django 6, Django REST Framework, JWT (SimpleJWT) |
+| API | Python 3.10+, Django 5.2 LTS ou 6, Django REST Framework, JWT (SimpleJWT) |
 | Moteur d'audit | Pandas |
 | Base de données | PostgreSQL 16 (SQLite possible en développement) |
 | Rapports | XlsxWriter, ReportLab |
@@ -111,7 +111,7 @@ L'application est disponible sur http://localhost:8080. Pour la mise en ligne av
 
 ## 4. Installation pour le développement
 
-Prérequis : Python 3.12+, Node.js 20+, PostgreSQL 14+ (facultatif : SQLite est utilisé si `POSTGRES_DB` n'est pas défini).
+Prérequis : Python 3.10+, Node.js 20+, PostgreSQL 14+ (facultatif : SQLite est utilisé si `POSTGRES_DB` n'est pas défini).
 
 ### Backend
 
